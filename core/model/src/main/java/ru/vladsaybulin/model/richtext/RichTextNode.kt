@@ -125,6 +125,12 @@ sealed interface RichTextNode {
             override val poster: Image?,
             val firstInfo: String?,
             val secondInfo: String?
-        ) : Entry
+        ) : Entry {
+            init {
+                require(entryType != Entry.Type.Title || titleType != null) {
+                    "titleType must be provided for Title entry type"
+                }
+            }
+        }
     }
 }
