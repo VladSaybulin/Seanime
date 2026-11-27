@@ -34,7 +34,7 @@ sealed interface RichTextLink {
         val id: Long
     ) : RichTextLink {
         init {
-            check(entryType != Entry.Type.Title || titleType != null) {
+            require(entryType != Entry.Type.Title || titleType != null) {
                 "titleType must be provided for Title entry type"
             }
         }

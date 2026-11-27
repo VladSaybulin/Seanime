@@ -27,7 +27,11 @@ sealed interface RichTextStyle {
     data object Code : RichTextStyle
 
     /** Header level from 1 to 5 */
-    data class Header(val level: Int) : RichTextStyle
+    data class Header(val level: Int) : RichTextStyle {
+        init {
+            require(level in 1..5) { "Header level must be between 1 and 5" }
+        }
+    }
 
     /**
      * Text size from source data.
