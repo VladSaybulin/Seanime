@@ -185,7 +185,6 @@ fun rememberRichTextState(
     )
 }
 
-
 private fun computePackedMasks(
     richText: RichText,
     visibleSourceIndices: List<Int>,
@@ -227,7 +226,7 @@ private fun computePackedMasks(
                 if (visibleIndex <= endVisibleIndex) {
                     applyBlockInterval(
                         packedMasks = packedMasks,
-                        fromVisibleIndex = visibleIndex,
+                        fromVisibleIndex = visibleIndex + 1,
                         toVisibleIndex = endVisibleIndex,
                         blockDepth = node.depth,
                         blockType = RichTextBlockMask.BlockType.Spoiler
