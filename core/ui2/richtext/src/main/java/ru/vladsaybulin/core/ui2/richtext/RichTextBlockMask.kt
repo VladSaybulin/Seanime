@@ -67,6 +67,28 @@ value class RichTextBlockMask(internal val packed: Int) {
             return result
         }
 
+    val countFirst: Int
+        get() {
+            var count = 0
+            for (depth in 0 until MAX_DEPTH) {
+                if (cellAt(depth).isFirst) {
+                    count++
+                }
+            }
+            return count
+        }
+
+    val countLast: Int
+        get() {
+            var count = 0
+            for (depth in 0 until MAX_DEPTH) {
+                if (cellAt(depth).isLast) {
+                    count++
+                }
+            }
+            return count
+        }
+
     val hasAnyFirst: Boolean
         get() {
             for (depth in 0 until MAX_DEPTH) {

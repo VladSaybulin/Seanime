@@ -35,23 +35,17 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.key
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.UriHandler
 import androidx.compose.ui.text.AnnotatedString
@@ -68,10 +62,13 @@ import androidx.compose.ui.text.style.TextDecoration.Companion.Underline
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.em
+import androidx.compose.ui.unit.times
 import coil.compose.AsyncImage
 import ru.vladsaybulin.core.designsystem.theme.SeanimeTheme
 import ru.vladsaybulin.core.ui2.entry.EntryCarousel
 import ru.vladsaybulin.core.ui2.entry.EntryCarouselItem
+import ru.vladsaybulin.core.ui2.richtext.modifiers.ContainerColors
+import ru.vladsaybulin.core.ui2.richtext.modifiers.drawContainers
 import ru.vladsaybulin.model.Entry
 import ru.vladsaybulin.model.richtext.RichTextAlign
 import ru.vladsaybulin.model.richtext.RichTextLink
@@ -170,14 +167,15 @@ private fun RichTextItemContainer(
     content: @Composable BoxScope.() -> Unit
 ) {
     val padding = blockMask.itemPaddings()
-    val containerColors = RichTextDefaults.blockContainerColors()
+    val containerColors = RichTextDefaults.containerColors()
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .drawRichTextBlockContainers(
+            .drawContainers(
                 blockMask = blockMask,
-                colors = containerColors
+                colors = containerColors,
+                baseHorizontalPadding = 16.dp
             )
             .padding(padding),
         content = content
@@ -298,8 +296,45 @@ private fun SpoilerButtonContent(
     onClick: () -> Unit
 ) {
     val title = node.title?.text?.takeIf { it.isNotBlank() } ?: "Spoiler"
-    Row(
-        modifier = modifier.clickable(onClick = onClick)
+    val colors = RichTextDefaults.containerColors()
+
+    Box(
+        modifier = modifier
+            .drawBehind {
+                val cornerRadiusPx = RichTextDefaults.ContainerCornerRadius.toPx() * 2
+
+                val rect = if (isExpanded) {
+                    RoundRect(
+                        left = 0f,
+                        top = 0f,
+                        right = size.width,
+                        bottom = size.height + cornerRadiusPx,
+                        topLeftCornerRadius = CornerRadius(cornerRadiusPx),
+                        topRightCornerRadius = CornerRadius(cornerRadiusPx),
+                        bottomLeftCornerRadius = CornerRadius.Zero,
+                        bottomRightCornerRadius = CornerRadius.Zero
+                    )
+                } else {
+                    RoundRect(
+                        left = 0f,
+                        top = 0f,
+                        right = size.width,
+                        bottom = size.height,
+                        topLeftCornerRadius = CornerRadius(cornerRadiusPx),
+                        topRightCornerRadius = CornerRadius(cornerRadiusPx),
+                        bottomLeftCornerRadius = CornerRadius(cornerRadiusPx),
+                        bottomRightCornerRadius = CornerRadius(cornerRadiusPx)
+                    )
+                }
+
+                val path = Path().apply { addRoundRect(rect) }
+
+                drawPath(path = path, color = colors.spoilerSurface ,style = Fill)
+                drawPath(path = path, color = colors.spoilerBorder ,style = Stroke(width = 1.dp.toPx()))
+
+            }
+            .padding(horizontal = 8.dp, vertical = 4.dp)
+            .clickable(onClick = onClick)
     ) {
         Text(
             text = if (isExpanded) "▼ $title" else "▶ $title",
@@ -381,9 +416,9 @@ private fun RichTextAlign.asTextAlign(): TextAlign = when (this) {
 
 private fun RichTextBlockMask.itemPaddings(): PaddingValues = PaddingValues(
     start = RichTextDefaults.BaseHorizontalPadding + (RichTextDefaults.DepthIndent * activeLevelCount),
-    top = if (hasAnyFirst) RichTextDefaults.VerticalBoundaryPadding else 0.dp,
-    end = RichTextDefaults.BaseHorizontalPadding,
-    bottom = if (hasAnyLast) RichTextDefaults.VerticalBoundaryPadding else 0.dp
+    top = countFirst * RichTextDefaults.VerticalBoundaryPadding,
+    end = RichTextDefaults.BaseHorizontalPadding + (RichTextDefaults.DepthIndent * activeLevelCount),
+    bottom = countLast * RichTextDefaults.VerticalBoundaryPadding
 )
 
 private fun RichTextNode.Paragraph.buildAnnotatedString(
@@ -451,223 +486,6 @@ private fun entryInteractionListener(
     onEntryClick: (Entry.Type, TitleType?, Long) -> Unit
 ) = LinkInteractionListener { onEntryClick(linkSource.entryType, linkSource.titleType, linkSource.id) }
 
-private fun Modifier.drawRichTextBlockContainers(
-    blockMask: RichTextBlockMask,
-    colors: RichTextBlockContainerColors
-): Modifier = drawBehind {
-
-    for (depth in 0 until RichTextBlockMask.MAX_DEPTH) {
-        val cell = blockMask.cellAt(depth)
-        if (cell.type == RichTextBlockMask.BlockType.None) continue
-
-        val baseHorizontalPaddingPx = RichTextDefaults.BaseHorizontalPadding.toPx()
-        val depthIndentPx = RichTextDefaults.DepthIndent.toPx()
-        val cornerRadiusPx = RichTextDefaults.ContainerCornerRadius.toPx()
-
-        val horizontalPaddingPx = baseHorizontalPaddingPx + (depth * depthIndentPx)
-
-        when (cell.type) {
-            RichTextBlockMask.BlockType.Quote -> drawQuoteContainer(
-                isFirst = cell.isFirst,
-                isLast = cell.isLast,
-                border = colors.quote,
-                background = colors.quoteContainer,
-                horizontalPaddingPx = horizontalPaddingPx,
-                cornerRadiusPx = cornerRadiusPx
-            )
-
-            RichTextBlockMask.BlockType.Spoiler -> drawSpoilerContainer(
-                isFirst = cell.isFirst,
-                isLast = cell.isLast,
-                border = colors.spoiler,
-                background = colors.spoilerContainer,
-                horizontalPaddingPx = horizontalPaddingPx,
-                cornerRadiusPx = cornerRadiusPx
-            )
-
-            RichTextBlockMask.BlockType.None -> Unit
-        }
-    }
-}
-
-private fun DrawScope.drawQuoteContainer(
-    isFirst: Boolean,
-    isLast: Boolean,
-    border: Color,
-    background: Color,
-    horizontalPaddingPx: Float,
-    cornerRadiusPx: Float,
-) {
-    val paddedSize = size.copy(width = size.width - horizontalPaddingPx * 2)
-    val strokeWidthPx = RichTextDefaults.QuoteContainerStrokeWidth.toPx()
-
-    translate(left = horizontalPaddingPx, top = 0f) {
-        clipPath(
-            path = quoteContainerPath(
-                size = paddedSize,
-                cornerRadiusPx = cornerRadiusPx,
-                isFirst = isFirst,
-                isLast = isLast
-            )
-        ) {
-            drawRect(
-                color = background,
-                topLeft = Offset.Zero,
-                size = paddedSize
-            )
-
-            drawRect(
-                color = border,
-                topLeft = Offset.Zero,
-                size = paddedSize.copy(width = strokeWidthPx)
-            )
-        }
-    }
-}
-
-private fun DrawScope.drawSpoilerContainer(
-    isFirst: Boolean,
-    isLast: Boolean,
-    border: Color,
-    background: Color,
-    horizontalPaddingPx: Float,
-    cornerRadiusPx: Float,
-) {
-    val paddedSize = size.copy(width = size.width - horizontalPaddingPx * 2)
-    val strokeWidthPx = RichTextDefaults.SpoilerContainerStrokeWidth.toPx()
-
-    translate(left = horizontalPaddingPx, top = 0f) {
-        drawPath(
-            path = spoilerBorderPath(
-                size = paddedSize,
-                cornerRadiusPx = cornerRadiusPx,
-                isFirst = isFirst,
-                isLast = isLast
-            ),
-            color = border,
-            style = Stroke(width = strokeWidthPx)
-        )
-
-        drawRoundRect(
-            color = background,
-            topLeft = Offset.Zero,
-            size = paddedSize,
-            cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
-        )
-    }
-}
-
-private fun quoteContainerPath(
-    size: Size,
-    cornerRadiusPx: Float,
-    isFirst: Boolean,
-    isLast: Boolean
-): Path {
-    val rect = RoundRect(
-        left = 0f,
-        top = 0f,
-        right = size.width,
-        bottom = size.height,
-        topLeftCornerRadius = if (isFirst) CornerRadius(cornerRadiusPx) else CornerRadius.Zero,
-        topRightCornerRadius = if (isFirst) CornerRadius(cornerRadiusPx) else CornerRadius.Zero,
-        bottomRightCornerRadius = if (isLast) CornerRadius(cornerRadiusPx) else CornerRadius.Zero,
-        bottomLeftCornerRadius = if (isLast) CornerRadius(cornerRadiusPx) else CornerRadius.Zero
-    )
-
-    return Path().also { it.addRoundRect(rect) }
-}
-
-private fun spoilerBorderPath(
-    size: Size,
-    cornerRadiusPx: Float,
-    isFirst: Boolean,
-    isLast: Boolean
-): Path = Path().apply {
-
-    if (!isFirst && !isLast) {
-        moveTo(0f, 0f)
-        lineTo(0f, size.height)
-        moveTo(size.width, 0f)
-        lineTo(size.width, size.height)
-    } else if (isFirst && isLast) {
-        addRoundRect(
-            RoundRect(
-                left = 0f,
-                top = 0f,
-                right = size.width,
-                bottom = size.height,
-                topLeftCornerRadius = CornerRadius(cornerRadiusPx),
-                topRightCornerRadius = CornerRadius(cornerRadiusPx),
-                bottomRightCornerRadius = CornerRadius(cornerRadiusPx),
-                bottomLeftCornerRadius = CornerRadius(cornerRadiusPx)
-            )
-        )
-    } else if (isFirst) {
-        moveTo(0f, size.height)
-        lineTo(0f, cornerRadiusPx)
-        arcTo(
-            rect = Rect(
-                left = 0f,
-                top = 0f,
-                right = cornerRadiusPx * 2f,
-                bottom = cornerRadiusPx * 2f
-            ),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width - cornerRadiusPx, 0f)
-        arcTo(
-            rect = Rect(
-                left = size.width - cornerRadiusPx * 2f,
-                top = 0f,
-                right = size.width,
-                bottom = cornerRadiusPx * 2f
-            ),
-            startAngleDegrees = 270f,
-            sweepAngleDegrees = 90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width, size.height)
-    } else {
-        moveTo(0f, 0f)
-        lineTo(0f, size.height - cornerRadiusPx)
-        arcTo(
-            rect = Rect(
-                left = 0f,
-                top = size.height - cornerRadiusPx * 2f,
-                right = cornerRadiusPx * 2f,
-                bottom = size.height
-            ),
-            startAngleDegrees = 180f,
-            sweepAngleDegrees = -90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width - cornerRadiusPx, size.height)
-        arcTo(
-            rect = Rect(
-                left = size.width - cornerRadiusPx * 2f,
-                top = size.height - cornerRadiusPx * 2f,
-                right = size.width,
-                bottom = size.height
-            ),
-            startAngleDegrees = 90f,
-            sweepAngleDegrees = -90f,
-            forceMoveTo = false
-        )
-        lineTo(size.width, 0f)
-    }
-}
-
-@Immutable
-data class RichTextBlockContainerColors(
-    val quote: Color,
-    val quoteContainer: Color,
-    val quoteContent: Color,
-    val spoiler: Color,
-    val spoilerContainer: Color,
-    val spoilerContent: Color
-)
 
 object RichTextDefaults {
     val BaseHorizontalPadding: Dp = 16.dp
@@ -683,12 +501,10 @@ object RichTextDefaults {
 
     @Composable
     @ReadOnlyComposable
-    fun blockContainerColors(): RichTextBlockContainerColors = RichTextBlockContainerColors(
-        quote = SeanimeTheme.colorScheme.secondary,
-        quoteContainer = SeanimeTheme.colorScheme.secondary.copy(alpha = 0.1f),
-        quoteContent = SeanimeTheme.colorScheme.onSecondary,
-        spoiler = SeanimeTheme.colorScheme.tertiary,
-        spoilerContainer = SeanimeTheme.colorScheme.tertiary.copy(alpha = 0.1f),
-        spoilerContent = SeanimeTheme.colorScheme.onTertiary
+    fun containerColors(): ContainerColors = ContainerColors(
+        quoteRail = SeanimeTheme.colorScheme.secondary,
+        quoteSurface = SeanimeTheme.colorScheme.secondary.copy(alpha = 0.1f),
+        spoilerBorder = SeanimeTheme.colorScheme.tertiary,
+        spoilerSurface = SeanimeTheme.colorScheme.tertiary.copy(alpha = 0.1f),
     )
 }

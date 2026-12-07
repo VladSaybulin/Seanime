@@ -16,10 +16,13 @@
 
 package ru.vladsaybulin.core.ui2.richtext
 
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.tooling.preview.Preview
 import ru.vladsaybulin.core.designsystem.theme.SeanimeTheme
 import ru.vladsaybulin.model.Entry
@@ -239,25 +242,22 @@ val spoilers = listOf(
         text = "Тут скрыта секретная информация",
         inlineSpoilers = listOf(Range(11, 20, Unit))
     ),
-    RichTextNode.SpoilerBlock(
-        title = paragraph(
-            depth = 0,
-            text = "Первый спойлер"
-        )
-    ),
-    paragraph(
-        depth = 1,
-        text = "Текст спойлера 1"
-    ),
     RichTextNode.SpoilerBlock(depth = 0),
     paragraph(
         depth = 1,
-        text = "Спойлер без названия"
+        text = "Спойлер ниже \"прилип\" ко мне",
+        inlineSpoilers = listOf(Range(11, 20, Unit))
     ),
+    RichTextNode.SpoilerBlock(depth = 0),
     RichTextNode.SpoilerBlock(depth = 1),
+    RichTextNode.SpoilerBlock(depth = 2),
+    RichTextNode.QuoteBlock(
+        depth = 3,
+        userId = null
+    ),
     paragraph(
-        depth = 2,
-        text = "Спойлер, вложенный в спойлер"
+        depth = 4,
+        text = "Очень секретный спойлер"
     ),
     paragraph(
         depth = 0,
@@ -295,24 +295,24 @@ private fun paragraph(
 )
 
 private val complex = buildList {
-    add(styleText)
-    add(textColor)
-    addAll(textAlign)
-    addAll(textSize)
-    addAll(code)
-    addAll(quote)
-    add(links)
-    add(entryCarousel)
+    //add(styleText)
+    //add(textColor)
+    //addAll(textAlign)
+    //addAll(textSize)
+    //addAll(code)
+    //addAll(quote)
+    //add(links)
+    //add(entryCarousel)
     addAll(spoilers)
-    add(images)
-    add(poster)
+    //add(images)
+    //add(poster)
 }.let { RichText(nodes = it) }
 
 @Composable
 @Preview
 fun RichText_ComplexPreview() {
     SeanimeTheme {
-        Surface {
+        Surface(modifier = Modifier.fillMaxSize()) {
             val state = rememberRichTextState(complex)
 
             val onTitleClick = remember { { _: TitleType, _: Long -> } }
