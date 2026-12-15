@@ -140,4 +140,9 @@ sealed interface RichTextNode {
             }
         }
     }
+
+    /**
+     * Horizontal divider
+     */
+    data class HorizontalDivider(override val depth: Int) : RichTextNode
 }
