@@ -92,8 +92,15 @@ sealed interface RichTextNode {
      */
     data class QuoteBlock(
         override val depth: Int,
-        val userId: Long?
-    ) : RichTextNode
+        val source: Source?
+    ) : RichTextNode {
+        data class Source(
+            val commentId: Long,
+            val userId: Long,
+            val text: String, // User nickname or original source
+            val userAvatar: Image?
+        )
+    }
 
     /**
      * Code block
