@@ -45,7 +45,6 @@ sealed interface RichTextMedia {
     data class Video(
         val url: String,
         val alternativeText: String?,
-        val aspectRatio: Float,
         val previewUrl: String
     ) : RichTextMedia
 }
