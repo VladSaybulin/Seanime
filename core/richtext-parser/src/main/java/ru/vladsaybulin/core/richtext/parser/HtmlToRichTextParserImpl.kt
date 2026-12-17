@@ -20,11 +20,16 @@ import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
 import org.jsoup.nodes.TextNode
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonPrimitive
 import ru.vladsaybulin.model.richtext.RichText
 import ru.vladsaybulin.model.richtext.RichTextAlign
 import ru.vladsaybulin.model.richtext.RichTextLink
 import ru.vladsaybulin.model.richtext.RichTextNode
 import ru.vladsaybulin.model.richtext.RichTextStyle
+import ru.vladsaybulin.model.Entry
+import ru.vladsaybulin.model.title.TitleType
 
 class HtmlToRichTextParserImpl(
     private val analytics: RichTextParserAnalytics = NoOpRichTextParserAnalytics
@@ -119,6 +124,22 @@ class HtmlToRichTextParserImpl(
             )
         }
 
+        if (element.normalName() == "a") {
+            val link = resolveAnchorLink(element)
+            if (link != null) paragraphBuilder.openLink(link)
+            appendLocalizedLinkText(
+                element = element,
+                paragraphBuilder = paragraphBuilder,
+                context = childContext,
+                result = result
+            )
+            if (link != null) paragraphBuilder.closeLink()
+            return index + 1
+        }
+
+        val inlineStyles = resolveInlineStyles(element)
+        inlineStyles.forEach(paragraphBuilder::openStyle)
+
         traverseChildren(
             nodes = element.childNodes(),
             context = childContext,
@@ -126,10 +147,152 @@ class HtmlToRichTextParserImpl(
             paragraphBuilder = paragraphBuilder
         )
 
+        inlineStyles.forEach { paragraphBuilder.closeStyle(it) }
+
         if (changedAlignment) {
             emitParagraphIfNotEmpty(result, paragraphBuilder, childContext)
         }
         return index + 1
+    }
+
+    private fun resolveAnchorLink(element: Element): RichTextLink? {
+        val isBubbleLink = element.hasClass("bubbled") && element.hasClass("b-link")
+        val rawDataAttrs = element.attr("data-attrs").trim()
+
+        if (isBubbleLink) {
+            if (rawDataAttrs.isEmpty()) {
+                analytics.report(tagName = "a", reason = "missing_data_attrs")
+                return null
+            }
+
+            val dto = runCatching {
+                DATA_ATTRS_JSON.decodeFromString<DataAttrsDto>(rawDataAttrs)
+            }.getOrElse {
+                analytics.report(tagName = "a", reason = "invalid_data_attrs_json")
+                return null
+            }
+
+            val type = dto.type?.trim()?.lowercase()
+            val link = when (type) {
+                "person" -> dto.id?.positiveLong()?.let {
+                    RichTextLink.SeanimeEntry(Entry.Type.Person, null, it)
+                }
+                "character" -> dto.id?.positiveLong()?.let {
+                    RichTextLink.SeanimeEntry(Entry.Type.Character, null, it)
+                }
+                "anime" -> dto.id?.positiveLong()?.let {
+                    RichTextLink.SeanimeEntry(Entry.Type.Title, TitleType.Anime, it)
+                }
+                "manga" -> dto.id?.positiveLong()?.let {
+                    RichTextLink.SeanimeEntry(Entry.Type.Title, TitleType.Manga, it)
+                }
+                "user" -> dto.id?.positiveLong()?.let { RichTextLink.User(it) }
+                "comment" -> {
+                    val commentId = dto.commentIdSnake?.positiveLong()
+                        ?: dto.commentIdCamel?.positiveLong()
+                        ?: dto.id?.positiveLong()
+                    val userId = dto.userIdSnake?.positiveLong()
+                        ?: dto.userIdCamel?.positiveLong()
+                    if (commentId != null && userId != null) {
+                        RichTextLink.Comment(
+                            commentId = commentId,
+                            userId = userId,
+                            text = resolveLinkVisibleText(element)
+                        )
+                    } else null
+                }
+                null -> null
+                else -> {
+                    analytics.report(tagName = "a", reason = "unknown_data_attrs_type:$type")
+                    null
+                }
+            }
+            if (link == null && type in setOf("person", "character", "anime", "manga", "user", "comment")) {
+                analytics.report(tagName = "a", reason = "invalid_data_attrs_id")
+            }
+            return link
+        }
+
+        val href = element.attr("href")
+        return UrlNormalizer.normalize(href, analytics)?.let(RichTextLink::Url)
+    }
+
+    private fun appendLocalizedLinkText(
+        element: Element,
+        paragraphBuilder: ParagraphBuilder,
+        context: ParseContext,
+        result: MutableList<RichTextNode>
+    ) {
+        val ru = element.selectFirst(".name-ru")
+        val en = element.selectFirst(".name-en")
+        if (ru != null) {
+            paragraphBuilder.appendText(ru.text())
+        } else if (en != null) {
+            paragraphBuilder.appendText(en.text())
+        } else {
+            traverseChildren(
+                nodes = element.childNodes(),
+                context = context,
+                result = result,
+                paragraphBuilder = paragraphBuilder
+            )
+        }
+    }
+
+    private fun resolveLinkVisibleText(element: Element): String {
+        return element.selectFirst(".name-ru")?.text()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: element.selectFirst(".name-en")?.text()?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            ?: element.text().trim().ifEmpty { "" }
+    }
+
+    private fun resolveInlineStyles(element: Element): List<RichTextStyle> {
+        val styles = mutableListOf<RichTextStyle>()
+        when (element.normalName()) {
+            "b", "strong" -> styles += RichTextStyle.Bold
+            "i", "em" -> styles += RichTextStyle.Italic
+            "s", "del" -> styles += RichTextStyle.Strikethrough
+            "u" -> styles += RichTextStyle.Underline
+            "h1", "h2", "h3", "h4", "h5", "h6" -> {
+                val level = element.normalName().removePrefix("h").toIntOrNull()?.coerceIn(1, 5) ?: 5
+                styles += RichTextStyle.Header(level)
+            }
+        }
+
+        val declarations = element.attr("style")
+            .split(';')
+            .mapNotNull {
+                val parts = it.split(':', limit = 2)
+                if (parts.size == 2) parts[0].trim().lowercase() to parts[1].trim() else null
+            }
+
+        declarations.forEach { (property, value) ->
+            when (property) {
+                "color" -> parseColor(value)?.let { styles += RichTextStyle.Color(it) }
+                    ?: analytics.report(tagName = element.normalName(), reason = "invalid_color:$value")
+                "font-size" -> parseFontSize(value)?.let { styles += RichTextStyle.Size(it) }
+                    ?: analytics.report(tagName = element.normalName(), reason = "invalid_font_size:$value")
+            }
+        }
+        return styles
+    }
+
+    private fun parseColor(value: String): Long? {
+        val hex = value.trim().removePrefix("#")
+        val expanded = when (hex.length) {
+            3 -> hex.map { "$it$it" }.joinToString("")
+            6 -> hex
+            else -> return null
+        }
+        if (!expanded.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) return null
+        return runCatching { expanded.toLong(16) }.getOrNull()
+    }
+
+    private fun parseFontSize(value: String): Float? {
+        val match = Regex("""^(\d+(?:\.\d+)?)px$""", RegexOption.IGNORE_CASE).matchEntire(value.trim())
+            ?: return null
+        return match.groupValues[1].toFloatOrNull()
     }
 
     private fun resolveAlign(element: Element, current: RichTextAlign): RichTextAlign {
@@ -195,6 +358,8 @@ class HtmlToRichTextParserImpl(
         private val links = mutableListOf<RichTextNode.Paragraph.Range<RichTextLink>>()
         private val inlineSpoilers = mutableListOf<RichTextNode.Paragraph.Range<Unit>>()
         private val smiles = mutableListOf<RichTextNode.Paragraph.Range<String>>()
+        private val activeStyles = mutableListOf<ActiveRange<RichTextStyle>>()
+        private val activeLinks = mutableListOf<ActiveRange<RichTextLink>>()
 
         fun appendText(raw: String) {
             raw.forEach { char ->
@@ -215,8 +380,38 @@ class HtmlToRichTextParserImpl(
             text.append('\n')
         }
 
+        fun openStyle(style: RichTextStyle) {
+            activeStyles += ActiveRange(style, text.length)
+        }
+
+        fun closeStyle(style: RichTextStyle) {
+            val index = activeStyles.indexOfLast { it.item == style }
+            if (index >= 0) {
+                val active = activeStyles.removeAt(index)
+                addStyleRange(active.start, text.length, active.item)
+            }
+        }
+
+        fun openLink(link: RichTextLink) {
+            activeLinks += ActiveRange(link, text.length)
+        }
+
+        fun closeLink() {
+            val index = activeLinks.lastIndex
+            if (index >= 0) {
+                val active = activeLinks.removeAt(index)
+                addLinkRange(active.start, text.length, active.item)
+            }
+        }
+
         fun buildOrNull(depth: Int, align: RichTextAlign): RichTextNode.Paragraph? {
             if (!text.hasVisibleContent()) return null
+            activeStyles.forEach { active ->
+                addStyleRange(active.start, text.length, active.item)
+            }
+            activeLinks.forEach { active ->
+                addLinkRange(active.start, text.length, active.item)
+            }
             return RichTextNode.Paragraph(
                 depth = depth,
                 text = text.toString(),
@@ -235,6 +430,24 @@ class HtmlToRichTextParserImpl(
             links.clear()
             inlineSpoilers.clear()
             smiles.clear()
+            activeStyles.forEach { it.start = 0 }
+            activeLinks.forEach { it.start = 0 }
+        }
+
+        private fun addStyleRange(start: Int, end: Int, item: RichTextStyle) {
+            val clampedStart = start.coerceIn(0, text.length)
+            val clampedEnd = end.coerceIn(clampedStart, text.length)
+            if (clampedStart < clampedEnd) {
+                styles += RichTextNode.Paragraph.Range(clampedStart, clampedEnd, item)
+            }
+        }
+
+        private fun addLinkRange(start: Int, end: Int, item: RichTextLink) {
+            val clampedStart = start.coerceIn(0, text.length)
+            val clampedEnd = end.coerceIn(clampedStart, text.length)
+            if (clampedStart < clampedEnd) {
+                links += RichTextNode.Paragraph.Range(clampedStart, clampedEnd, item)
+            }
         }
 
         private fun flushPendingSpace() {
@@ -258,6 +471,12 @@ class HtmlToRichTextParserImpl(
     }
 
     private companion object {
+        private val DATA_ATTRS_JSON = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+            coerceInputValues = true
+        }
+
         private val KNOWN_PASS_THROUGH_TAGS = setOf(
             "a",
             "article",
@@ -290,6 +509,7 @@ class HtmlToRichTextParserImpl(
             "pre",
             "right",
             "section",
+            "s",
             "small",
             "span",
             "strong",
@@ -310,3 +530,13 @@ class HtmlToRichTextParserImpl(
 private fun Char.isHtmlWhitespace(): Boolean = this.isWhitespace()
 
 private fun String.isHtmlWhitespaceOnly(): Boolean = this.all { it.isHtmlWhitespace() }
+
+private data class ActiveRange<T>(
+    val item: T,
+    var start: Int
+)
+
+private fun JsonElement.positiveLong(): Long? {
+    if (this !is JsonPrimitive) return null
+    return content.toLongOrNull()?.takeIf { it > 0 }
+}

@@ -17,9 +17,14 @@
 package ru.vladsaybulin.core.richtext.parser
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import ru.vladsaybulin.model.Entry
 import ru.vladsaybulin.model.richtext.RichTextAlign
+import ru.vladsaybulin.model.richtext.RichTextLink
 import ru.vladsaybulin.model.richtext.RichTextNode
+import ru.vladsaybulin.model.richtext.RichTextStyle
+import ru.vladsaybulin.model.title.TitleType
 
 class HtmlToRichTextParserImplTest {
 
@@ -102,6 +107,135 @@ class HtmlToRichTextParserImplTest {
         )
     }
 
+    @Test
+    fun `parse seanime entry links`() {
+        val cases = listOf(
+            """<a class="bubbled b-link" data-attrs='{"type":"person","id":11}'>P</a>""" to
+                RichTextLink.SeanimeEntry(Entry.Type.Person, null, 11),
+            """<a class="bubbled b-link" data-attrs='{"type":"character","id":12}'>C</a>""" to
+                RichTextLink.SeanimeEntry(Entry.Type.Character, null, 12),
+            """<a class="bubbled b-link" data-attrs='{"type":"anime","id":13}'>A</a>""" to
+                RichTextLink.SeanimeEntry(Entry.Type.Title, TitleType.Anime, 13),
+            """<a class="bubbled b-link" data-attrs='{"type":"manga","id":14}'>M</a>""" to
+                RichTextLink.SeanimeEntry(Entry.Type.Title, TitleType.Manga, 14)
+        )
+
+        cases.forEach { (html, expected) ->
+            val paragraph = parser.parse(html).nodes.single() as RichTextNode.Paragraph
+            assertEquals(expected, paragraph.links.single().item)
+        }
+    }
+
+    @Test
+    fun `parse comment and external user links`() {
+        val comment = parser.parse(
+            """<a class="bubbled b-link" data-attrs='{"type":"comment","comment_id":21,"user_id":22}'>Nickname</a>"""
+        ).nodes.single() as RichTextNode.Paragraph
+        assertEquals(
+            RichTextLink.Comment(commentId = 21, userId = 22, text = "Nickname"),
+            comment.links.single().item
+        )
+
+        val user = parser.parse(
+            """<a class="bubbled b-link" data-attrs='{"type":"user","id":23}'>User</a>"""
+        ).nodes.single() as RichTextNode.Paragraph
+        assertEquals(RichTextLink.User(23), user.links.single().item)
+
+        val external = parser.parse("<a href=\"//example.com/path?a=1\">External</a>")
+            .nodes.single() as RichTextNode.Paragraph
+        assertEquals(RichTextLink.Url("https://example.com/path?a=1"), external.links.single().item)
+    }
+
+    @Test
+    fun `link prefers russian name`() {
+        val paragraph = parser.parse(
+            """
+            <a class="bubbled b-link" data-attrs='{"type":"anime","id":31}'>
+              <span class="name-en">English Name</span>
+              <span class="name-ru">Русское имя</span>
+            </a>
+            """.trimIndent()
+        ).nodes.single() as RichTextNode.Paragraph
+
+        assertEquals("Русское имя", paragraph.text)
+        assertEquals(RichTextLink.SeanimeEntry(Entry.Type.Title, TitleType.Anime, 31), paragraph.links.single().item)
+    }
+
+    @Test
+    fun `unknown type and broken json fallback to text and report analytics`() {
+        val analytics = RecordingAnalytics()
+        val parserWithAnalytics = HtmlToRichTextParserImpl(analytics)
+        val unknown = parserWithAnalytics.parse(
+            """<a class="bubbled b-link" data-attrs='{"type":"unknown","id":1}'>Unknown</a>"""
+        ).nodes.single() as RichTextNode.Paragraph
+        assertEquals("Unknown", unknown.text)
+        assertTrue(unknown.links.isEmpty())
+
+        val broken = parserWithAnalytics.parse(
+            """<a class="bubbled b-link" data-attrs='{broken'>Broken</a>"""
+        ).nodes.single() as RichTextNode.Paragraph
+        assertEquals("Broken", broken.text)
+        assertTrue(broken.links.isEmpty())
+        assertTrue(analytics.reasons.any { it.startsWith("unknown_data_attrs_type") })
+        assertTrue(analytics.reasons.any { it == "invalid_data_attrs_json" })
+    }
+
+    @Test
+    fun `normalize urls and reject empty or invalid urls`() {
+        val analytics = RecordingAnalytics()
+        assertEquals("https://host/path", UrlNormalizer.normalize("//host/path", analytics))
+        assertEquals(null, UrlNormalizer.normalize("   ", analytics))
+        assertEquals(null, UrlNormalizer.normalize("javascript:alert(1)", analytics))
+        assertTrue(analytics.reasons.contains("empty_url"))
+        assertTrue(analytics.reasons.contains("invalid_url"))
+
+        val external = parser.parse("<a href=\"javascript:alert(1)\">Bad link</a>")
+            .nodes.single() as RichTextNode.Paragraph
+        assertTrue(external.links.isEmpty())
+        assertEquals("Bad link", external.text)
+    }
+
+    @Test
+    fun `parse basic inline styles`() {
+        val paragraph = parser.parse(
+            "<b>Bold</b><i>Italic</i><s>Strike</s><u>Underline</u>"
+        ).nodes.single() as RichTextNode.Paragraph
+
+        assertTrue(paragraph.styles.any { it.item == RichTextStyle.Bold })
+        assertTrue(paragraph.styles.any { it.item == RichTextStyle.Italic })
+        assertTrue(paragraph.styles.any { it.item == RichTextStyle.Strikethrough })
+        assertTrue(paragraph.styles.any { it.item == RichTextStyle.Underline })
+    }
+
+    @Test
+    fun `parse headers colors sizes and nested style across double br`() {
+        val h = parser.parse("<h6>Heading</h6>").nodes.single() as RichTextNode.Paragraph
+        assertTrue(h.styles.any { it.item == RichTextStyle.Header(5) })
+
+        val nested = parser.parse("<b><i>Nested</i></b>")
+            .nodes.single() as RichTextNode.Paragraph
+        assertTrue(nested.styles.any { it.item == RichTextStyle.Bold })
+        assertTrue(nested.styles.any { it.item == RichTextStyle.Italic })
+
+        val colored = parser.parse("<span style=\"color:#FF00AA\">Color</span>")
+            .nodes.single() as RichTextNode.Paragraph
+        assertEquals(0xFF00AAL, colored.styles.single().item.let { (it as RichTextStyle.Color).rgb })
+
+        val sized = parser.parse("<span style=\"font-size:16px\">Size</span>")
+            .nodes.single() as RichTextNode.Paragraph
+        assertEquals(16.0f, sized.styles.single().item.let { (it as RichTextStyle.Size).size })
+
+        val split = parser.parse("<b>line 1<br><br>line 2</b>")
+        val paragraphs = split.nodes.filterIsInstance<RichTextNode.Paragraph>()
+        assertEquals(2, paragraphs.size)
+        paragraphs.forEach { paragraph ->
+            val range = paragraph.styles.single()
+            assertTrue(range.start >= 0)
+            assertTrue(range.end <= paragraph.text.length)
+            assertEquals(RichTextStyle.Bold, range.item)
+        }
+    }
+
     private fun paragraph(
         text: String,
         align: RichTextAlign = RichTextAlign.Start
@@ -114,4 +248,12 @@ class HtmlToRichTextParserImplTest {
         smiles = emptyList(),
         inlineSpoilers = emptyList()
     )
+
+    private class RecordingAnalytics : RichTextParserAnalytics {
+        val reasons = mutableListOf<String>()
+
+        override fun report(tagName: String?, reason: String) {
+            reasons += reason
+        }
+    }
 }
