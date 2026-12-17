@@ -39,4 +39,11 @@ sealed interface RichTextLink {
             }
         }
     }
+
+    /** Link to comment */
+    data class Comment(
+        val commentId: Long,
+        val userId: Long,
+        val text: String // usually user nickname
+    )
 }
