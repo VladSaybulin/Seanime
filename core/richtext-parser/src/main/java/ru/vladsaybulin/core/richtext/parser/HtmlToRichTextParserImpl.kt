@@ -29,6 +29,7 @@ import ru.vladsaybulin.model.richtext.RichTextLink
 import ru.vladsaybulin.model.richtext.RichTextNode
 import ru.vladsaybulin.model.richtext.RichTextStyle
 import ru.vladsaybulin.model.Entry
+import ru.vladsaybulin.model.common.Image
 import ru.vladsaybulin.model.title.TitleType
 
 class HtmlToRichTextParserImpl(
@@ -92,6 +93,47 @@ class HtmlToRichTextParserImpl(
         result: MutableList<RichTextNode>,
         paragraphBuilder: ParagraphBuilder
     ): Int {
+        if (isSpoilerBlock(element)) {
+            processSpoilerBlock(element, context, result, paragraphBuilder)
+            return index + 1
+        }
+        if (isQuoteBlock(element)) {
+            processQuoteBlock(element, context, result, paragraphBuilder)
+            return index + 1
+        }
+        if (element.normalName() == "span" && element.hasClass("b-spoiler_inline")) {
+            if (shouldPromoteInlineSpoiler(element)) {
+                emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+                result += RichTextNode.SpoilerBlock(depth = context.depth, title = null)
+
+                val childBuilder = ParagraphBuilder()
+                traverseChildren(
+                    nodes = element.childNodes(),
+                    context = context.copy(depth = context.depth + 1, align = RichTextAlign.Start),
+                    result = result,
+                    paragraphBuilder = childBuilder
+                )
+                emitParagraphIfNotEmpty(
+                    result = result,
+                    paragraphBuilder = childBuilder,
+                    context = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+                )
+            } else {
+                paragraphBuilder.openInlineSpoiler()
+                traverseChildren(
+                    nodes = element.childNodes(),
+                    context = context,
+                    result = result,
+                    paragraphBuilder = paragraphBuilder
+                )
+                paragraphBuilder.closeInlineSpoiler()
+            }
+            return index + 1
+        }
+        if (isServiceElement(element)) {
+            return index + 1
+        }
+
         when (element.normalName()) {
             "br" -> {
                 if (isDoubleBreak(nodes, index + 1)) {
@@ -155,6 +197,169 @@ class HtmlToRichTextParserImpl(
         return index + 1
     }
 
+    private fun isQuoteBlock(element: Element): Boolean {
+        return (element.normalName() == "blockquote" && element.hasClass("b-quote-v2")) ||
+            (element.normalName() == "div" && element.hasClass("b-quote"))
+    }
+
+    private fun isSpoilerBlock(element: Element): Boolean {
+        return element.normalName() == "div" &&
+            (element.hasClass("b-spoiler") || element.hasClass("b-spoiler_block"))
+    }
+
+    private fun isServiceElement(element: Element): Boolean {
+        return element.hasClass("before") ||
+            element.hasClass("after") ||
+            element.hasClass("marker")
+    }
+
+    private fun processQuoteBlock(
+        element: Element,
+        context: ParseContext,
+        result: MutableList<RichTextNode>,
+        paragraphBuilder: ParagraphBuilder
+    ) {
+        emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+        val source = resolveQuoteSource(element)
+        result += RichTextNode.QuoteBlock(depth = context.depth, source = source)
+
+        val childContext = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+        val childBuilder = ParagraphBuilder()
+        val quoteContent = element.children().firstOrNull { it.hasClass("quote-content") }
+        val nodes = if (quoteContent != null) {
+            quoteContent.childNodes()
+        } else {
+            element.childNodes().filter { node ->
+                node !is Element || !node.hasClass("quoteable")
+            }
+        }
+        traverseChildren(nodes, childContext, result, childBuilder)
+        emitParagraphIfNotEmpty(result, childBuilder, childContext)
+    }
+
+    private fun resolveQuoteSource(element: Element): RichTextNode.QuoteBlock.Source? {
+        val quoteable = element.children().firstOrNull { it.hasClass("quoteable") } ?: return null
+        val link = quoteable.selectFirst("a[data-attrs]")
+        if (link == null) {
+            analytics.report(tagName = "div", reason = "missing_quote_source_link")
+            return null
+        }
+
+        val rawDataAttrs = link.attr("data-attrs").trim()
+        val dto = decodeDataAttrs(rawDataAttrs, "a") ?: run {
+            analytics.report(tagName = "a", reason = "invalid_quote_source_data_attrs")
+            return null
+        }
+        if (dto.type?.trim()?.lowercase() != "comment") return null
+
+        val commentId = dto.commentIdSnake?.positiveLong()
+            ?: dto.commentIdCamel?.positiveLong()
+            ?: dto.id?.positiveLong()
+        val userId = dto.userIdSnake?.positiveLong() ?: dto.userIdCamel?.positiveLong()
+        if (commentId == null || userId == null) {
+            analytics.report(tagName = "a", reason = "invalid_quote_source_ids")
+            return null
+        }
+
+        val textElement = link.clone()
+        textElement.select("img").remove()
+        val text = textElement.text().trim()
+        val avatarElement = link.selectFirst("img")
+        val avatar = avatarElement?.let {
+            val normalizedUrl = UrlNormalizer.normalize(it.attr("src"), analytics)
+            if (normalizedUrl != null) {
+                Image(originalUrl = normalizedUrl, previewUrl = normalizedUrl)
+            } else null
+        }
+        return RichTextNode.QuoteBlock.Source(
+            commentId = commentId,
+            userId = userId,
+            text = text,
+            userAvatar = avatar
+        )
+    }
+
+    private fun processSpoilerBlock(
+        element: Element,
+        context: ParseContext,
+        result: MutableList<RichTextNode>,
+        paragraphBuilder: ParagraphBuilder
+    ) {
+        emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+
+        val titleElement = element.selectFirst("label")
+            ?: element.selectFirst("span[tabindex=0]")
+        val title = titleElement?.let { title ->
+            val titleClone = title.clone()
+            titleClone.select(".before, .after, .marker").remove()
+            val titleBuilder = ParagraphBuilder()
+            traverseChildren(
+                nodes = titleClone.childNodes(),
+                context = context.copy(align = RichTextAlign.Start),
+                result = mutableListOf(),
+                paragraphBuilder = titleBuilder
+            )
+            titleBuilder.buildOrNull(context.depth, RichTextAlign.Start)
+        }
+
+        result += RichTextNode.SpoilerBlock(depth = context.depth, title = title)
+
+        val childContext = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+        val childBuilder = ParagraphBuilder()
+        val nodes = element.childNodes().filter { node ->
+            if (node is Element) {
+                node !== titleElement &&
+                    !isServiceElement(node) &&
+                    !node.hasClass("before") &&
+                    !node.hasClass("after") &&
+                    !node.hasClass("marker")
+            } else {
+                true
+            }
+        }
+        traverseChildren(nodes, childContext, result, childBuilder)
+        emitParagraphIfNotEmpty(result, childBuilder, childContext)
+    }
+
+    private fun shouldPromoteInlineSpoiler(element: Element): Boolean {
+        if (hasDoubleBreak(element.childNodes())) return true
+        return element.selectFirst(
+            "hr, blockquote, div.b-quote, div.b-spoiler, div.b-spoiler_block, pre, table, ul, ol, article"
+        ) != null
+    }
+
+    private fun hasDoubleBreak(nodes: List<Node>): Boolean {
+        var brCount = 0
+        for (node in nodes) {
+            when (node) {
+                is TextNode -> if (!node.wholeText.isHtmlWhitespaceOnly()) brCount = 0
+                is Element -> {
+                    if (node.normalName() == "br") {
+                        brCount++
+                        if (brCount >= 2) return true
+                    } else {
+                        brCount = 0
+                        if (hasDoubleBreak(node.childNodes())) return true
+                    }
+                }
+            }
+        }
+        return false
+    }
+
+    private fun decodeDataAttrs(raw: String, tagName: String): DataAttrsDto? {
+        if (raw.isEmpty()) {
+            analytics.report(tagName = tagName, reason = "missing_data_attrs")
+            return null
+        }
+        return runCatching {
+            DATA_ATTRS_JSON.decodeFromString<DataAttrsDto>(raw)
+        }.getOrElse {
+            analytics.report(tagName = tagName, reason = "invalid_data_attrs_json")
+            null
+        }
+    }
+
     private fun resolveAnchorLink(element: Element): RichTextLink? {
         val isBubbleLink = element.hasClass("bubbled") && element.hasClass("b-link")
         val rawDataAttrs = element.attr("data-attrs").trim()
@@ -165,12 +370,7 @@ class HtmlToRichTextParserImpl(
                 return null
             }
 
-            val dto = runCatching {
-                DATA_ATTRS_JSON.decodeFromString<DataAttrsDto>(rawDataAttrs)
-            }.getOrElse {
-                analytics.report(tagName = "a", reason = "invalid_data_attrs_json")
-                return null
-            }
+            val dto = decodeDataAttrs(rawDataAttrs, "a") ?: return null
 
             val type = dto.type?.trim()?.lowercase()
             val link = when (type) {
@@ -360,6 +560,7 @@ class HtmlToRichTextParserImpl(
         private val smiles = mutableListOf<RichTextNode.Paragraph.Range<String>>()
         private val activeStyles = mutableListOf<ActiveRange<RichTextStyle>>()
         private val activeLinks = mutableListOf<ActiveRange<RichTextLink>>()
+        private val activeInlineSpoilers = mutableListOf<ActiveRange<Unit>>()
 
         fun appendText(raw: String) {
             raw.forEach { char ->
@@ -381,6 +582,7 @@ class HtmlToRichTextParserImpl(
         }
 
         fun openStyle(style: RichTextStyle) {
+            flushPendingSpace()
             activeStyles += ActiveRange(style, text.length)
         }
 
@@ -393,6 +595,7 @@ class HtmlToRichTextParserImpl(
         }
 
         fun openLink(link: RichTextLink) {
+            flushPendingSpace()
             activeLinks += ActiveRange(link, text.length)
         }
 
@@ -404,6 +607,19 @@ class HtmlToRichTextParserImpl(
             }
         }
 
+        fun openInlineSpoiler() {
+            flushPendingSpace()
+            activeInlineSpoilers += ActiveRange(Unit, text.length)
+        }
+
+        fun closeInlineSpoiler() {
+            val index = activeInlineSpoilers.lastIndex
+            if (index >= 0) {
+                val active = activeInlineSpoilers.removeAt(index)
+                addInlineSpoilerRange(active.start, text.length)
+            }
+        }
+
         fun buildOrNull(depth: Int, align: RichTextAlign): RichTextNode.Paragraph? {
             if (!text.hasVisibleContent()) return null
             activeStyles.forEach { active ->
@@ -411,6 +627,9 @@ class HtmlToRichTextParserImpl(
             }
             activeLinks.forEach { active ->
                 addLinkRange(active.start, text.length, active.item)
+            }
+            activeInlineSpoilers.forEach { active ->
+                addInlineSpoilerRange(active.start, text.length)
             }
             return RichTextNode.Paragraph(
                 depth = depth,
@@ -432,6 +651,7 @@ class HtmlToRichTextParserImpl(
             smiles.clear()
             activeStyles.forEach { it.start = 0 }
             activeLinks.forEach { it.start = 0 }
+            activeInlineSpoilers.forEach { it.start = 0 }
         }
 
         private fun addStyleRange(start: Int, end: Int, item: RichTextStyle) {
@@ -447,6 +667,14 @@ class HtmlToRichTextParserImpl(
             val clampedEnd = end.coerceIn(clampedStart, text.length)
             if (clampedStart < clampedEnd) {
                 links += RichTextNode.Paragraph.Range(clampedStart, clampedEnd, item)
+            }
+        }
+
+        private fun addInlineSpoilerRange(start: Int, end: Int) {
+            val clampedStart = start.coerceIn(0, text.length)
+            val clampedEnd = end.coerceIn(clampedStart, text.length)
+            if (clampedStart < clampedEnd) {
+                inlineSpoilers += RichTextNode.Paragraph.Range(clampedStart, clampedEnd, Unit)
             }
         }
 

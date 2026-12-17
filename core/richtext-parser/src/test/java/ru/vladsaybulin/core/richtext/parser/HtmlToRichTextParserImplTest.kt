@@ -236,6 +236,118 @@ class HtmlToRichTextParserImplTest {
         }
     }
 
+    @Test
+    fun `parse quote blocks with and without source`() {
+        val noSource = parser.parse(
+            "<blockquote class=\"b-quote-v2\"><div class=\"quote-content\">Quoted</div></blockquote>"
+        )
+        assertEquals(2, noSource.nodes.size)
+        val quote = noSource.nodes[0] as RichTextNode.QuoteBlock
+        assertEquals(0, quote.depth)
+        assertEquals(null, quote.source)
+        val quoteParagraph = noSource.nodes[1] as RichTextNode.Paragraph
+        assertEquals("Quoted", quoteParagraph.text)
+        assertEquals(1, quoteParagraph.depth)
+
+        val divQuote = parser.parse(
+            """
+            <div class="b-quote">
+              <div class="quoteable">
+                <a data-attrs='{"type":"comment","commentId":41,"userId":42}'>
+                  <img src="//example.com/avatar.png">Nickname
+                </a>
+              </div>
+              <div class="quote-content">Div quote</div>
+            </div>
+            """.trimIndent()
+        )
+        val source = (divQuote.nodes[0] as RichTextNode.QuoteBlock).source!!
+        assertEquals(41L, source.commentId)
+        assertEquals(42L, source.userId)
+        assertEquals("Nickname", source.text)
+        assertEquals("https://example.com/avatar.png", source.userAvatar?.originalUrl)
+    }
+
+    @Test
+    fun `parse spoiler block titles and null title`() {
+        val titled = parser.parse(
+            """
+            <div class="b-spoiler">
+              <label><b>Title</b><span class="marker">M</span></label>
+              <div class="b-spoiler_content">Body</div>
+            </div>
+            """.trimIndent()
+        )
+        val spoiler = titled.nodes.filterIsInstance<RichTextNode.SpoilerBlock>().single()
+        assertEquals(0, spoiler.depth)
+        assertEquals("Title", spoiler.title?.text)
+        assertTrue(spoiler.title?.styles?.any { it.item == RichTextStyle.Bold } == true)
+        assertEquals(1, titled.nodes.filterIsInstance<RichTextNode.Paragraph>().single().depth)
+
+        val titledBlock = parser.parse(
+            "<div class=\"b-spoiler_block\"><span tabindex=\"0\">Details</span><p>Content</p></div>"
+        )
+        val spoilerBlock = titledBlock.nodes.filterIsInstance<RichTextNode.SpoilerBlock>().single()
+        assertEquals("Details", spoilerBlock.title?.text)
+
+        val untitled = parser.parse("<div class=\"b-spoiler\"><div>Body only</div></div>")
+        val untitledSpoiler = untitled.nodes.filterIsInstance<RichTextNode.SpoilerBlock>().single()
+        assertEquals(null, untitledSpoiler.title)
+    }
+
+    @Test
+    fun `parse inline spoiler range`() {
+        val paragraph = parser.parse(
+            "Before <span class=\"b-spoiler_inline\">Secret <b>text</b></span> after"
+        ).nodes.single() as RichTextNode.Paragraph
+        val range = paragraph.inlineSpoilers.single()
+        assertEquals("Secret text", paragraph.text.substring(range.start, range.end))
+    }
+
+    @Test
+    fun `promote inline spoiler with double br and quote`() {
+        val doubleBreak = parser.parse(
+            "Before<span class=\"b-spoiler_inline\">A<br><br>B</span>After"
+        )
+        assertTrue(doubleBreak.nodes.any { it is RichTextNode.SpoilerBlock })
+        assertEquals(0, doubleBreak.nodes.filterIsInstance<RichTextNode.Paragraph>()
+            .firstOrNull { it.text == "Before" }?.depth)
+
+        val nestedQuote = parser.parse(
+            "Before<span class=\"b-spoiler_inline\"><blockquote class=\"b-quote-v2\"><div class=\"quote-content\">Quote</div></blockquote></span>After"
+        )
+        val promoted = nestedQuote.nodes.filterIsInstance<RichTextNode.SpoilerBlock>()
+        assertEquals(1, promoted.size)
+        assertTrue(nestedQuote.nodes.any {
+            it is RichTextNode.QuoteBlock && it.depth == 1
+        })
+    }
+
+    @Test
+    fun `spoiler inside quote preserves flat depths`() {
+        val result = parser.parse(
+            """
+            <div class="b-spoiler">
+              <blockquote class="b-quote-v2">
+                <div class="quote-content">
+                  <div class="b-spoiler_block"><span tabindex="0">Inner</span><p>Deep</p></div>
+                </div>
+              </blockquote>
+              After
+            </div>
+            """.trimIndent()
+        )
+        val depths = result.nodes.map { it.depth }
+        assertTrue(depths.contains(0))
+        assertTrue(depths.contains(1))
+        assertTrue(depths.contains(2))
+
+        val quoteIndex = result.nodes.indexOfFirst { it is RichTextNode.QuoteBlock }
+        val nestedSpoilerIndex = result.nodes.indexOfFirst { it is RichTextNode.SpoilerBlock && it.depth == 2 }
+        assertTrue(quoteIndex >= 0)
+        assertTrue(nestedSpoilerIndex > quoteIndex)
+    }
+
     private fun paragraph(
         text: String,
         align: RichTextAlign = RichTextAlign.Start
