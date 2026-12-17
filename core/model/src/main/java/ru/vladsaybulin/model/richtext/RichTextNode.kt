@@ -136,12 +136,15 @@ sealed interface RichTextNode {
             override val entryType: Entry.Type,
             val titleType: TitleType?,
             override val id: Long,
-            override val name: String,
+            val nameEn: String?,
             override val nameRu: String?,
             override val poster: Image?,
             val firstInfo: String?,
             val secondInfo: String?
         ) : Entry {
+            override val name: String
+                get() = nameEn ?: ""
+
             init {
                 require(entryType != Entry.Type.Title || titleType != null) {
                     "titleType must be provided for Title entry type"
