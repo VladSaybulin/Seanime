@@ -26,6 +26,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import ru.vladsaybulin.model.richtext.RichText
 import ru.vladsaybulin.model.richtext.RichTextAlign
 import ru.vladsaybulin.model.richtext.RichTextLink
+import ru.vladsaybulin.model.richtext.RichTextMedia
 import ru.vladsaybulin.model.richtext.RichTextNode
 import ru.vladsaybulin.model.richtext.RichTextStyle
 import ru.vladsaybulin.model.Entry
@@ -60,12 +61,20 @@ class HtmlToRichTextParserImpl(
         result: MutableList<RichTextNode>,
         paragraphBuilder: ParagraphBuilder
     ) {
+        val mediaGroupItems = mutableListOf<RichTextMedia>()
         var index = 0
         while (index < nodes.size) {
             when (val node = nodes[index]) {
                 is TextNode -> {
-                    paragraphBuilder.appendText(node.wholeText)
-                    index++
+                    if (mediaGroupItems.isNotEmpty() && node.wholeText.isHtmlWhitespaceOnly()) {
+                        index++
+                    } else {
+                        if (mediaGroupItems.isNotEmpty() && !node.wholeText.isHtmlWhitespaceOnly()) {
+                            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
+                        }
+                        paragraphBuilder.appendText(node.wholeText)
+                        index++
+                    }
                 }
 
                 is Element -> {
@@ -75,7 +84,8 @@ class HtmlToRichTextParserImpl(
                         element = node,
                         context = context,
                         result = result,
-                        paragraphBuilder = paragraphBuilder
+                        paragraphBuilder = paragraphBuilder,
+                        mediaGroupItems = mediaGroupItems
                     )
                     index = nextIndex
                 }
@@ -83,6 +93,7 @@ class HtmlToRichTextParserImpl(
                 else -> index++
             }
         }
+        emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
     }
 
     private fun processElement(
@@ -91,17 +102,76 @@ class HtmlToRichTextParserImpl(
         element: Element,
         context: ParseContext,
         result: MutableList<RichTextNode>,
-        paragraphBuilder: ParagraphBuilder
+        paragraphBuilder: ParagraphBuilder,
+        mediaGroupItems: MutableList<RichTextMedia>
     ): Int {
+        if (isCatalogEntryArticle(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
+            return emitAdjacentEntryCarousel(
+                nodes = nodes,
+                fromIndex = index,
+                context = context,
+                result = result
+            )
+        }
+        if (isEntryCarouselContainer(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
+            emitEntryCarouselFromContainer(element, context, result)
+            return index + 1
+        }
+        if (isPosterElement(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
+            val image = resolveImageMedia(element)
+            if (image != null) {
+                result += RichTextNode.Poster(
+                    depth = context.depth,
+                    image = image,
+                    align = context.align
+                )
+            }
+            return index + 1
+        }
+        if (isImageElement(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            resolveImageMedia(element)?.let { mediaGroupItems += it }
+            return index + 1
+        }
+        if (isVideoElement(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            resolveVideoMedia(element)?.let { mediaGroupItems += it }
+            return index + 1
+        }
+        if (isExternalVideoLinkElement(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            resolveExternalVideoLinkMedia(element)?.let { mediaGroupItems += it }
+            return index + 1
+        }
+        if (isCodeBlockElement(element)) {
+            emitParagraphIfNotEmpty(result, paragraphBuilder, context)
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
+            result += RichTextNode.Code(
+                depth = context.depth,
+                language = resolveCodeLanguage(element),
+                code = resolveCodeBlockText(element)
+            )
+            return index + 1
+        }
+
         if (isSpoilerBlock(element)) {
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
             processSpoilerBlock(element, context, result, paragraphBuilder)
             return index + 1
         }
         if (isQuoteBlock(element)) {
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
             processQuoteBlock(element, context, result, paragraphBuilder)
             return index + 1
         }
         if (element.normalName() == "span" && element.hasClass("b-spoiler_inline")) {
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
             if (shouldPromoteInlineSpoiler(element)) {
                 emitParagraphIfNotEmpty(result, paragraphBuilder, context)
                 result += RichTextNode.SpoilerBlock(depth = context.depth, title = null)
@@ -136,6 +206,7 @@ class HtmlToRichTextParserImpl(
 
         when (element.normalName()) {
             "br" -> {
+                emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
                 if (isDoubleBreak(nodes, index + 1)) {
                     paragraphBuilder.appendLineBreak()
                     emitParagraphIfNotEmpty(result, paragraphBuilder, context)
@@ -146,12 +217,14 @@ class HtmlToRichTextParserImpl(
             }
 
             "hr" -> {
+                emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
                 emitParagraphIfNotEmpty(result, paragraphBuilder, context)
                 result += RichTextNode.HorizontalDivider(depth = context.depth)
                 return index + 1
             }
         }
 
+        emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
         val childAlign = resolveAlign(element, context.align)
         val childContext = context.copy(align = childAlign)
         val changedAlignment = childAlign != context.align
@@ -167,6 +240,7 @@ class HtmlToRichTextParserImpl(
         }
 
         if (element.normalName() == "a") {
+            emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
             val link = resolveAnchorLink(element)
             if (link != null) paragraphBuilder.openLink(link)
             appendLocalizedLinkText(
@@ -321,11 +395,317 @@ class HtmlToRichTextParserImpl(
         emitParagraphIfNotEmpty(result, childBuilder, childContext)
     }
 
+    private fun isImageElement(element: Element): Boolean {
+        return element.hasClass("b-image") && element.normalName() in setOf("div", "span", "a")
+    }
+
+    private fun isPosterElement(element: Element): Boolean {
+        return isImageElement(element) && element.hasClass("b-poster")
+    }
+
+    private fun isVideoElement(element: Element): Boolean {
+        return element.normalName() == "div" && element.hasClass("b-video")
+    }
+
+    private fun isCodeBlockElement(element: Element): Boolean {
+        return element.normalName() == "pre"
+    }
+
+    private fun isExternalVideoLinkElement(element: Element): Boolean {
+        if (element.normalName() != "a" || !element.hasClass("b-link")) return false
+        if (element.hasClass("b-image")) return false
+        if (element.attr("data-attrs").trim().isNotEmpty()) return false
+        val normalized = UrlNormalizer.normalize(element.attr("href"), NoOpRichTextParserAnalytics) ?: return false
+        return isVideoHost(normalized)
+    }
+
+    private fun resolveImageMedia(element: Element): RichTextMedia.Image? {
+        val imageElement = element.selectFirst("img")
+        val sourceCandidates = element.select("source")
+        val webpSrcSet = sourceCandidates.firstOrNull {
+            it.attr("type").trim().equals("image/webp", ignoreCase = true)
+        }?.attr("srcset").orEmpty().ifBlank {
+            sourceCandidates.firstOrNull { it.attr("srcset").contains(".webp", ignoreCase = true) }
+                ?.attr("srcset")
+                .orEmpty()
+        }
+
+        val sourceUrl = parseSrcSetCandidate(webpSrcSet)
+        val fallbackUrl = imageElement?.attr("src")
+        val normalizedUrl = UrlNormalizer.normalize(sourceUrl ?: fallbackUrl, analytics) ?: return null
+
+        val alternativeText = imageElement?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+        val aspectRatio = resolveAspectRatio(element)
+        return RichTextMedia.Image(
+            url = normalizedUrl,
+            alternativeText = alternativeText,
+            aspectRatio = aspectRatio
+        )
+    }
+
+    private fun resolveVideoMedia(element: Element): RichTextMedia.Video? {
+        val link = element.selectFirst("a[data-href], a[href]")
+        val rawUrl = link?.attr("data-href").takeIf { !it.isNullOrBlank() } ?: link?.attr("href")
+        val normalizedUrl = UrlNormalizer.normalize(rawUrl, analytics)
+        if (normalizedUrl == null) {
+            analytics.report(tagName = element.normalName(), reason = "invalid_video_url")
+            return null
+        }
+
+        val imageElement = element.selectFirst("img")
+        val previewUrl = UrlNormalizer.normalize(imageElement?.attr("src"), analytics).orEmpty().also {
+            if (it.isEmpty()) analytics.report(tagName = element.normalName(), reason = "missing_video_preview")
+        }
+        val alternativeText = imageElement?.attr("alt")?.trim()?.takeIf { it.isNotEmpty() }
+            ?: element.selectFirst(".marker")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+
+        return RichTextMedia.Video(
+            url = normalizedUrl,
+            alternativeText = alternativeText,
+            previewUrl = previewUrl
+        )
+    }
+
+    private fun resolveExternalVideoLinkMedia(element: Element): RichTextMedia.Video? {
+        val normalizedUrl = UrlNormalizer.normalize(element.attr("href"), analytics)
+        if (normalizedUrl == null || !isVideoHost(normalizedUrl)) return null
+        return RichTextMedia.Video(
+            url = normalizedUrl,
+            alternativeText = element.text().trim().takeIf { it.isNotEmpty() },
+            previewUrl = ""
+        )
+    }
+
+    private fun resolveAspectRatio(element: Element): Float {
+        val sources = buildList {
+            add(element)
+            element.selectFirst("img")?.let(::add)
+            element.selectFirst("picture")?.let(::add)
+            element.selectFirst("source")?.let(::add)
+        }
+        for (source in sources) {
+            val width = source.attr("data-width").trim().toFloatOrNull()
+            val height = source.attr("data-height").trim().toFloatOrNull()
+            if (width != null && height != null && width > 0f && height > 0f) {
+                return width / height
+            }
+        }
+        analytics.report(tagName = element.normalName(), reason = "invalid_image_aspect_ratio")
+        return 1f
+    }
+
+    private fun parseSrcSetCandidate(srcSet: String?): String? {
+        val raw = srcSet?.trim().orEmpty()
+        if (raw.isEmpty()) return null
+        val entries = raw.split(',')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .map { entry ->
+                val parts = entry.split(Regex("\\s+"), limit = 2)
+                parts[0] to parts.getOrNull(1)?.trim()
+            }
+
+        entries.firstOrNull { it.second.equals("1x", ignoreCase = true) }?.first?.let { return it }
+        entries.firstOrNull { it.second.isNullOrEmpty() }?.first?.let { return it }
+        return entries.firstOrNull()?.first
+    }
+
+    private fun isVideoHost(url: String): Boolean {
+        val uri = runCatching { java.net.URI(url) }.getOrNull() ?: return false
+        val host = uri.host.orEmpty().lowercase()
+        if (host.isEmpty()) return false
+        val path = uri.path.orEmpty()
+        return when {
+            host == "youtube.com" || host.endsWith(".youtube.com") -> {
+                path.startsWith("/watch") ||
+                    path.startsWith("/embed/") ||
+                    path.startsWith("/shorts/") ||
+                    path.startsWith("/live/")
+            }
+            host == "vk.com" || host.endsWith(".vk.com") -> {
+                path.startsWith("/video") ||
+                    path.startsWith("/clip") ||
+                    path.startsWith("/video_ext.php")
+            }
+            VIDEO_HOSTS_REQUIRING_NON_EMPTY_PATH.any { host == it || host.endsWith(".$it") } -> {
+                path.isNotBlank() && path != "/"
+            }
+            else -> false
+        }
+    }
+
+    private fun resolveCodeLanguage(pre: Element): String? {
+        pre.attr("data-language").trim().takeIf { it.isNotEmpty() }?.let { return it }
+        pre.selectFirst("code")?.attr("data-language")?.trim()?.takeIf { it.isNotEmpty() }?.let { return it }
+
+        val classNames = (pre.classNames() + (pre.selectFirst("code")?.classNames() ?: emptySet()))
+        classNames.forEach { className ->
+            CODE_LANGUAGE_CLASS_REGEX.matchEntire(className)?.groupValues?.getOrNull(1)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return it }
+        }
+        return null
+    }
+
+    private fun resolveCodeBlockText(pre: Element): String {
+        val clone = pre.clone()
+        clone.select("br").forEach { br ->
+            br.replaceWith(TextNode("\n"))
+        }
+        return clone.wholeText()
+    }
+
+    private fun isCatalogEntryArticle(element: Element): Boolean {
+        return element.normalName() == "article" && element.hasClass("b-catalog_entry")
+    }
+
+    private fun isEntryCarouselContainer(element: Element): Boolean {
+        if (element.normalName() != "div" && element.normalName() != "section") return false
+        if (element.hasClass("cc-entries")) return true
+        val meaningfulNodes = element.childNodes().filterNot {
+            it is TextNode && it.wholeText.isHtmlWhitespaceOnly()
+        }
+        return meaningfulNodes.isNotEmpty() && meaningfulNodes.all {
+            it is Element && isCatalogEntryArticle(it)
+        }
+    }
+
+    private fun emitAdjacentEntryCarousel(
+        nodes: List<Node>,
+        fromIndex: Int,
+        context: ParseContext,
+        result: MutableList<RichTextNode>
+    ): Int {
+        val entries = mutableListOf<RichTextNode.EntryCarousel.EntryWithMisc>()
+        var cursor = fromIndex
+        loop@ while (cursor < nodes.size) {
+            when (val node = nodes[cursor]) {
+                is TextNode -> {
+                    if (!node.wholeText.isHtmlWhitespaceOnly()) break@loop
+                    cursor++
+                }
+                is Element -> {
+                    if (!isCatalogEntryArticle(node)) break@loop
+                    parseEntryWithMisc(node)?.let { entries += it }
+                    cursor++
+                }
+                else -> break@loop
+            }
+        }
+        if (entries.isNotEmpty()) {
+            result += RichTextNode.EntryCarousel(depth = context.depth, entries = entries)
+        }
+        return cursor
+    }
+
+    private fun emitEntryCarouselFromContainer(
+        element: Element,
+        context: ParseContext,
+        result: MutableList<RichTextNode>
+    ) {
+        val entries = element.childNodes()
+            .mapNotNull { it as? Element }
+            .filter(::isCatalogEntryArticle)
+            .mapNotNull(::parseEntryWithMisc)
+        if (entries.isNotEmpty()) {
+            result += RichTextNode.EntryCarousel(depth = context.depth, entries = entries)
+        }
+    }
+
+    private fun parseEntryWithMisc(element: Element): RichTextNode.EntryCarousel.EntryWithMisc? {
+        val (entryType, titleType) = when {
+            element.hasClass("c-anime") -> Entry.Type.Title to TitleType.Anime
+            element.hasClass("c-manga") -> Entry.Type.Title to TitleType.Manga
+            element.hasClass("c-character") -> Entry.Type.Character to null
+            element.hasClass("c-person") -> Entry.Type.Person to null
+            else -> {
+                analytics.report(tagName = "article", reason = "unknown_catalog_entry_type")
+                return null
+            }
+        }
+
+        val entryId = parseEntryId(element.attr("id")) ?: parseEntryId(element.attr("data-id"))
+        if (entryId == null) {
+            analytics.report(tagName = "article", reason = "invalid_catalog_entry_id")
+            return null
+        }
+
+        val nameRu = element.selectFirst(".name-ru")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+        val nameEn = element.selectFirst(".name-en")?.text()?.trim()?.takeIf { it.isNotEmpty() }
+
+        val poster = resolveEntryPoster(element)
+        val (firstInfo, secondInfo) = resolveEntryMisc(element)
+
+        return RichTextNode.EntryCarousel.EntryWithMisc(
+            entryType = entryType,
+            titleType = titleType,
+            id = entryId,
+            nameEn = nameEn,
+            nameRu = nameRu,
+            poster = poster,
+            firstInfo = firstInfo,
+            secondInfo = secondInfo
+        )
+    }
+
+    private fun resolveEntryPoster(element: Element): Image? {
+        val pictureHolder = element.selectFirst("picture, a.cover, span.cover, div.cover") ?: element
+        val imageElement = pictureHolder.selectFirst("img")
+        val sourceCandidates = pictureHolder.select("source")
+        val webpSrcSet = sourceCandidates.firstOrNull {
+            it.attr("type").trim().equals("image/webp", ignoreCase = true)
+        }?.attr("srcset").orEmpty().ifBlank {
+            sourceCandidates.firstOrNull { it.attr("srcset").contains(".webp", ignoreCase = true) }
+                ?.attr("srcset")
+                .orEmpty()
+        }
+
+        val originalRaw = parseSrcSetCandidate(webpSrcSet) ?: imageElement?.attr("src")
+        val originalUrl = UrlNormalizer.normalize(originalRaw, analytics) ?: return null
+        val previewUrl = UrlNormalizer.normalize(imageElement?.attr("src"), analytics) ?: originalUrl
+        return Image(originalUrl = originalUrl, previewUrl = previewUrl)
+    }
+
+    private fun resolveEntryMisc(element: Element): Pair<String?, String?> {
+        val misc = element.selectFirst(".misc") ?: return null to null
+        val values = misc.select("span")
+            .mapNotNull { it.text().trim().takeIf { text -> text.isNotEmpty() } }
+            .ifEmpty {
+                listOfNotNull(misc.text().trim().takeIf { it.isNotEmpty() })
+            }
+        return values.getOrNull(0) to values.getOrNull(1)
+    }
+
+    private fun parseEntryId(raw: String?): Long? {
+        val value = raw?.trim().orEmpty()
+        if (value.isEmpty()) return null
+        value.toLongOrNull()?.takeIf { it > 0 }?.let { return it }
+        return Regex("""(\d+)""").find(value)?.value?.toLongOrNull()?.takeIf { it > 0 }
+    }
+
+    private fun emitMediaGroupIfNotEmpty(
+        result: MutableList<RichTextNode>,
+        mediaGroupItems: MutableList<RichTextMedia>,
+        context: ParseContext
+    ) {
+        if (mediaGroupItems.isEmpty()) return
+        result += RichTextNode.MediaGroup(
+            depth = context.depth,
+            items = mediaGroupItems.toList(),
+            align = context.align
+        )
+        mediaGroupItems.clear()
+    }
+
     private fun shouldPromoteInlineSpoiler(element: Element): Boolean {
         if (hasDoubleBreak(element.childNodes())) return true
-        return element.selectFirst(
-            "hr, blockquote, div.b-quote, div.b-spoiler, div.b-spoiler_block, pre, table, ul, ol, article"
-        ) != null
+        if (element.selectFirst(
+            "hr, blockquote, div.b-quote, div.b-spoiler, div.b-spoiler_block, pre, table, ul, ol, article.b-catalog_entry, .b-image, .b-video"
+        ) != null) {
+            return true
+        }
+        return element.select("a.b-link").any(::isExternalVideoLinkElement)
     }
 
     private fun hasDoubleBreak(nodes: List<Node>): Boolean {
@@ -454,6 +834,9 @@ class HtmlToRichTextParserImpl(
             "i", "em" -> styles += RichTextStyle.Italic
             "s", "del" -> styles += RichTextStyle.Strikethrough
             "u" -> styles += RichTextStyle.Underline
+            "code" -> if (element.parent()?.normalName() != "pre") {
+                styles += RichTextStyle.Code
+            }
             "h1", "h2", "h3", "h4", "h5", "h6" -> {
                 val level = element.normalName().removePrefix("h").toIntOrNull()?.coerceIn(1, 5) ?: 5
                 styles += RichTextStyle.Header(level)
@@ -734,11 +1117,13 @@ class HtmlToRichTextParserImpl(
             "main",
             "ol",
             "p",
+            "picture",
             "pre",
             "right",
             "section",
             "s",
             "small",
+            "source",
             "span",
             "strong",
             "sub",
@@ -750,8 +1135,19 @@ class HtmlToRichTextParserImpl(
             "thead",
             "tr",
             "u",
-            "ul"
+            "ul",
+            "img"
         )
+
+        private val VIDEO_HOSTS_REQUIRING_NON_EMPTY_PATH = setOf(
+            "youtu.be",
+            "rutube.ru",
+            "sibnet.ru",
+            "vimeo.com",
+            "coub.com"
+        )
+
+        private val CODE_LANGUAGE_CLASS_REGEX = Regex("""(?:language|lang)-(.+)""", RegexOption.IGNORE_CASE)
     }
 }
 
