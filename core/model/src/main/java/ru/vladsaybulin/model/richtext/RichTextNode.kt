@@ -53,16 +53,25 @@ sealed interface RichTextNode {
      * Poster image node.
      *
      * In UI it should expand to the available screen size while preserving aspect ratio.
+     *
+     * @param image The poster image media content
+     * @param align Horizontal alignment of the poster
      */
     data class Poster(
         override val depth: Int,
-        val url: String,
+        val image: RichTextMedia.Image,
+        val align: RichTextAlign,
     ) : RichTextNode
 
-    /** Image gallery block. */
-    data class Images(
+    /**
+     * Mixed media gallery block supporting images and videos.
+     *
+     * @param items List of media items (images and/or videos) to display in the gallery
+     * @param align Horizontal alignment of the gallery
+     */
+    data class MediaGroup(
         override val depth: Int,
-        val urls: List<String>,
+        val items: List<RichTextMedia>,
         val align: RichTextAlign
     ) : RichTextNode
 
