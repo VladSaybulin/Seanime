@@ -667,11 +667,4 @@ class HtmlToRichTextParserImplTest {
         inlineSpoilers = emptyList()
     )
 
-    private class FakeRichTextParserAnalytics : RichTextParserAnalytics {
-        val reasons = mutableListOf<String>()
-
-        override fun report(tagName: String?, reason: String) {
-            reasons += reason
-        }
-    }
 }

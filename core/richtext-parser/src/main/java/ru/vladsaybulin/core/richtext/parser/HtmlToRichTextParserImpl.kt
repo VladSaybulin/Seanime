@@ -38,19 +38,40 @@ class HtmlToRichTextParserImpl(
 ) : HtmlToRichTextParser {
 
     override fun parse(html: String): RichText {
+        return runCatching { parseHtml(html) }.getOrElse {
+            analytics.report(tagName = null, reason = "parser_fallback")
+            RichText(
+                listOfNotNull(
+                    fallbackText(html)?.let { text ->
+                        RichTextNode.Paragraph(
+                            depth = 0,
+                            text = text,
+                            align = RichTextAlign.Start,
+                            styles = emptyList(),
+                            links = emptyList(),
+                            smiles = emptyList(),
+                            inlineSpoilers = emptyList()
+                        )
+                    }
+                )
+            )
+        }
+    }
+
+    private fun parseHtml(html: String): RichText {
         val body = Jsoup.parseBodyFragment(html).body()
         val result = mutableListOf<RichTextNode>()
         val paragraphBuilder = ParagraphBuilder()
         traverseChildren(
             nodes = body.childNodes(),
-            context = ParseContext(depth = 0, align = RichTextAlign.Start),
+            context = ParseContext(depth = 0, htmlDepth = 0, align = RichTextAlign.Start),
             result = result,
             paragraphBuilder = paragraphBuilder
         )
         emitParagraphIfNotEmpty(
             result = result,
             paragraphBuilder = paragraphBuilder,
-            context = ParseContext(depth = 0, align = RichTextAlign.Start)
+            context = ParseContext(depth = 0, htmlDepth = 0, align = RichTextAlign.Start)
         )
         return RichText(result)
     }
@@ -105,6 +126,12 @@ class HtmlToRichTextParserImpl(
         paragraphBuilder: ParagraphBuilder,
         mediaGroupItems: MutableList<RichTextMedia>
     ): Int {
+        if (context.htmlDepth >= MAX_HTML_DEPTH) {
+            analytics.report(tagName = element.normalName(), reason = "max_html_depth")
+            paragraphBuilder.appendText(element.wholeText())
+            return index + 1
+        }
+
         if (isCatalogEntryArticle(element)) {
             emitParagraphIfNotEmpty(result, paragraphBuilder, context)
             emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
@@ -131,17 +158,29 @@ class HtmlToRichTextParserImpl(
                     image = image,
                     align = context.align
                 )
+            } else {
+                paragraphBuilder.appendText(element.text())
             }
             return index + 1
         }
         if (isImageElement(element)) {
             emitParagraphIfNotEmpty(result, paragraphBuilder, context)
-            resolveImageMedia(element)?.let { mediaGroupItems += it }
+            val image = resolveImageMedia(element)
+            if (image != null) {
+                mediaGroupItems += image
+            } else {
+                paragraphBuilder.appendText(element.text())
+            }
             return index + 1
         }
         if (isVideoElement(element)) {
             emitParagraphIfNotEmpty(result, paragraphBuilder, context)
-            resolveVideoMedia(element)?.let { mediaGroupItems += it }
+            val video = resolveVideoMedia(element)
+            if (video != null) {
+                mediaGroupItems += video
+            } else {
+                paragraphBuilder.appendText(element.text())
+            }
             return index + 1
         }
         if (isExternalVideoLinkElement(element)) {
@@ -179,14 +218,22 @@ class HtmlToRichTextParserImpl(
                 val childBuilder = ParagraphBuilder()
                 traverseChildren(
                     nodes = element.childNodes(),
-                    context = context.copy(depth = context.depth + 1, align = RichTextAlign.Start),
+                    context = context.copy(
+                        depth = context.depth + 1,
+                        htmlDepth = context.htmlDepth + 1,
+                        align = RichTextAlign.Start
+                    ),
                     result = result,
                     paragraphBuilder = childBuilder
                 )
                 emitParagraphIfNotEmpty(
                     result = result,
                     paragraphBuilder = childBuilder,
-                    context = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+                    context = context.copy(
+                        depth = context.depth + 1,
+                        htmlDepth = context.htmlDepth + 1,
+                        align = RichTextAlign.Start
+                    )
                 )
             } else {
                 paragraphBuilder.openInlineSpoiler()
@@ -226,7 +273,10 @@ class HtmlToRichTextParserImpl(
 
         emitMediaGroupIfNotEmpty(result, mediaGroupItems, context)
         val childAlign = resolveAlign(element, context.align)
-        val childContext = context.copy(align = childAlign)
+        val childContext = context.copy(
+            htmlDepth = context.htmlDepth + 1,
+            align = childAlign
+        )
         val changedAlignment = childAlign != context.align
         if (changedAlignment) {
             emitParagraphIfNotEmpty(result, paragraphBuilder, context)
@@ -297,7 +347,11 @@ class HtmlToRichTextParserImpl(
         val source = resolveQuoteSource(element)
         result += RichTextNode.QuoteBlock(depth = context.depth, source = source)
 
-        val childContext = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+        val childContext = context.copy(
+            depth = context.depth + 1,
+            htmlDepth = context.htmlDepth + 1,
+            align = RichTextAlign.Start
+        )
         val childBuilder = ParagraphBuilder()
         val quoteContent = element.children().firstOrNull { it.hasClass("quote-content") }
         val nodes = if (quoteContent != null) {
@@ -369,7 +423,10 @@ class HtmlToRichTextParserImpl(
             val titleBuilder = ParagraphBuilder()
             traverseChildren(
                 nodes = titleClone.childNodes(),
-                context = context.copy(align = RichTextAlign.Start),
+                context = context.copy(
+                    htmlDepth = context.htmlDepth + 1,
+                    align = RichTextAlign.Start
+                ),
                 result = mutableListOf(),
                 paragraphBuilder = titleBuilder
             )
@@ -378,7 +435,11 @@ class HtmlToRichTextParserImpl(
 
         result += RichTextNode.SpoilerBlock(depth = context.depth, title = title)
 
-        val childContext = context.copy(depth = context.depth + 1, align = RichTextAlign.Start)
+        val childContext = context.copy(
+            depth = context.depth + 1,
+            htmlDepth = context.htmlDepth + 1,
+            align = RichTextAlign.Start
+        )
         val childBuilder = ParagraphBuilder()
         val nodes = element.childNodes().filter { node ->
             if (node is Element) {
@@ -669,7 +730,8 @@ class HtmlToRichTextParserImpl(
 
     private fun resolveEntryMisc(element: Element): Pair<String?, String?> {
         val misc = element.selectFirst(".misc") ?: return null to null
-        val values = misc.select("span")
+        val values = misc.children()
+            .filter { it.normalName() == "span" }
             .mapNotNull { it.text().trim().takeIf { text -> text.isNotEmpty() } }
             .ifEmpty {
                 listOfNotNull(misc.text().trim().takeIf { it.isNotEmpty() })
@@ -744,7 +806,7 @@ class HtmlToRichTextParserImpl(
         val isBubbleLink = element.hasClass("bubbled") && element.hasClass("b-link")
         val rawDataAttrs = element.attr("data-attrs").trim()
 
-        if (isBubbleLink) {
+        if (isBubbleLink || rawDataAttrs.isNotEmpty()) {
             if (rawDataAttrs.isEmpty()) {
                 analytics.report(tagName = "a", reason = "missing_data_attrs")
                 return null
@@ -930,6 +992,7 @@ class HtmlToRichTextParserImpl(
 
     private data class ParseContext(
         val depth: Int,
+        val htmlDepth: Int,
         val align: RichTextAlign
     )
 
@@ -1082,6 +1145,8 @@ class HtmlToRichTextParserImpl(
     }
 
     private companion object {
+        private const val MAX_HTML_DEPTH = 256
+
         private val DATA_ATTRS_JSON = Json {
             ignoreUnknownKeys = true
             isLenient = true
@@ -1090,6 +1155,8 @@ class HtmlToRichTextParserImpl(
 
         private val KNOWN_PASS_THROUGH_TAGS = setOf(
             "a",
+            "abbr",
+            "address",
             "article",
             "aside",
             "b",
@@ -1097,12 +1164,15 @@ class HtmlToRichTextParserImpl(
             "body",
             "code",
             "center",
+            "cite",
             "dd",
             "del",
             "div",
             "dl",
             "dt",
             "em",
+            "figcaption",
+            "figure",
             "footer",
             "h1",
             "h2",
@@ -1112,9 +1182,13 @@ class HtmlToRichTextParserImpl(
             "h6",
             "header",
             "i",
+            "iframe",
             "li",
             "left",
             "main",
+            "mark",
+            "meta",
+            "nobr",
             "ol",
             "p",
             "picture",
@@ -1136,6 +1210,8 @@ class HtmlToRichTextParserImpl(
             "tr",
             "u",
             "ul",
+            "video",
+            "wbr",
             "img"
         )
 
@@ -1163,4 +1239,11 @@ private data class ActiveRange<T>(
 private fun JsonElement.positiveLong(): Long? {
     if (this !is JsonPrimitive) return null
     return content.toLongOrNull()?.takeIf { it > 0 }
+}
+
+private fun fallbackText(html: String): String? {
+    return org.jsoup.parser.Parser.unescapeEntities(
+        html.replace(Regex("""<[^>]*>"""), " "),
+        true
+    ).replace(Regex("""\s+"""), " ").trim().takeIf { it.isNotEmpty() }
 }
