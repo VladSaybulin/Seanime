@@ -16,6 +16,7 @@
 
 package ru.vladsaybulin.core.ui2.richtext.components
 
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.text.style.TextAlign
 import ru.vladsaybulin.model.richtext.RichTextAlign
 
@@ -23,4 +24,11 @@ internal fun RichTextAlign.asTextAlign(): TextAlign = when (this) {
     RichTextAlign.Start -> TextAlign.Start
     RichTextAlign.End -> TextAlign.End
     RichTextAlign.Center -> TextAlign.Center
+}
+
+
+internal fun RichTextAlign.asHorizontalAlignment(): Alignment.Horizontal = when (this) {
+    RichTextAlign.Start -> Alignment.Start
+    RichTextAlign.End -> Alignment.End
+    RichTextAlign.Center -> Alignment.CenterHorizontally
 }
