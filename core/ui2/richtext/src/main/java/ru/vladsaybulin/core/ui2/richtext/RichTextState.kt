@@ -24,9 +24,20 @@ import androidx.compose.runtime.saveable.Saver
 import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.Composable
+import ru.vladsaybulin.core.ui2.richtext.RichTextNodeMask.Companion.MAX_DEPTH
 import ru.vladsaybulin.model.richtext.RichText
 import ru.vladsaybulin.model.richtext.RichTextNode
 
+/**
+ * Observable state for rendering a [RichText].
+ *
+ * The state tracks expanded spoiler source indices, visible nodes, and container masks.
+ * Source indices always refer to positions in `richText.nodes`, including nodes hidden by
+ * collapsed spoilers.
+ *
+ * @param richText Rich text content displayed by this state.
+ * @param initiallyExpandedSpoilers Source indices of spoilers that are expanded initially.
+ */
 @Stable
 class RichTextState(
     val richText: RichText,
@@ -35,142 +46,256 @@ class RichTextState(
     private val expandedSpoilers = mutableStateSetOf<Int>().apply {
         addAll(initiallyExpandedSpoilers)
     }
-    private val mutableVisibleSourceIndices = mutableStateListOf<Int>()
-    private val mutableBlockMasksBySourceIndex = mutableStateMapOf<Int, RichTextBlockMask>()
+    private val _visibleSourceIndices = mutableStateListOf<Int>()
+    private val mutableBlockMasksBySourceIndex = mutableStateMapOf<Int, RichTextNodeMask>()
 
+    /** Source indices of spoilers that are currently expanded. */
     val expandedSpoilerIndices: Set<Int>
         get() = expandedSpoilers
 
+    /** Source indices of nodes that are currently visible. */
     val visibleSourceIndices: List<Int>
-        get() = mutableVisibleSourceIndices
+        get() = _visibleSourceIndices
 
     init {
-        rebuildVisibleStructure()
+        recalculateState(
+            sourceNodes = richText.nodes,
+            expandedSpoilers = expandedSpoilers
+        )
     }
 
-    fun isSpoilerExpanded(sourceIndex: Int): Boolean = sourceIndex in expandedSpoilers
+    /** Returns whether the spoiler at [sourceIndex] is expanded. */
+    fun isSpoilerExpanded(sourceIndex: Int): Boolean {
+        val node = richText.nodes.getOrNull(sourceIndex) ?: return false
+        return node is RichTextNode.SpoilerBlock && sourceIndex in expandedSpoilers
+    }
 
-    fun blockMaskFor(sourceIndex: Int): RichTextBlockMask =
-        mutableBlockMasksBySourceIndex[sourceIndex] ?: RichTextBlockMask.Empty
+    /**
+     * Returns the container and spacing mask for [sourceIndex].
+     *
+     * Hidden nodes and unknown source indices have [RichTextNodeMask.Empty].
+     */
+    fun blockMaskFor(sourceIndex: Int): RichTextNodeMask =
+        mutableBlockMasksBySourceIndex[sourceIndex] ?: RichTextNodeMask.Empty
 
+    /**
+     * Toggles the spoiler at [sourceIndex].
+     *
+     * Invalid indices and non-spoiler nodes are ignored.
+     */
     fun toggleSpoiler(sourceIndex: Int) {
-        if (sourceIndex !in richText.nodes.indices) return
-        if (richText.nodes[sourceIndex] !is RichTextNode.SpoilerBlock) return
-        if (sourceIndex in expandedSpoilers) {
-            collapseSpoiler(sourceIndex)
+        val node = richText.nodes.getOrNull(sourceIndex) ?: return
+        if (node !is RichTextNode.SpoilerBlock) return
+
+        if (sourceIndex in expandedSpoilerIndices) {
+            expandedSpoilers.remove(sourceIndex)
         } else {
-            expandSpoiler(sourceIndex)
+            expandedSpoilers.add(sourceIndex)
         }
+
+        recalculateState(
+            sourceNodes = richText.nodes,
+            expandedSpoilers = expandedSpoilers
+        )
     }
 
-    private fun expandSpoiler(sourceIndex: Int) {
-        if (!expandedSpoilers.add(sourceIndex)) return
-
-        val spoilerVisibleIndex = mutableVisibleSourceIndices.indexOf(sourceIndex)
-        if (spoilerVisibleIndex == -1) return
-
-        val descendants = collectVisibleDescendantSourceIndices(sourceIndex)
-        if (descendants.isNotEmpty()) {
-            val insertionIndex = spoilerVisibleIndex + 1
-            descendants.forEachIndexed { offset, childSourceIndex ->
-                mutableVisibleSourceIndices.add(insertionIndex + offset, childSourceIndex)
-            }
-        }
-        refreshVisibleMasks()
-    }
-
-    private fun collapseSpoiler(sourceIndex: Int) {
-        if (!expandedSpoilers.remove(sourceIndex)) return
-
-        val spoilerVisibleIndex = mutableVisibleSourceIndices.indexOf(sourceIndex)
-        if (spoilerVisibleIndex == -1) return
-
-        val spoilerDepth = richText.nodes[sourceIndex].depth
-        var removeEndExclusive = spoilerVisibleIndex + 1
-        while (removeEndExclusive < mutableVisibleSourceIndices.size) {
-            val nextSourceIndex = mutableVisibleSourceIndices[removeEndExclusive]
-            val nextDepth = richText.nodes[nextSourceIndex].depth
-            if (nextDepth <= spoilerDepth) break
-            removeEndExclusive++
-        }
-        if (removeEndExclusive > spoilerVisibleIndex + 1) {
-            mutableVisibleSourceIndices.removeRange(spoilerVisibleIndex + 1, removeEndExclusive)
-        }
-        refreshVisibleMasks()
-    }
-
+    /** Collapses every spoiler in [richText]. */
     fun collapseAllSpoilers() {
-        if (expandedSpoilers.isEmpty()) return
         expandedSpoilers.clear()
-        rebuildVisibleStructure()
+
+        recalculateState(
+            sourceNodes = richText.nodes,
+            expandedSpoilers = expandedSpoilers
+        )
     }
 
-    private fun collectVisibleDescendantSourceIndices(parentSourceIndex: Int): List<Int> {
-        val nodes = richText.nodes
-        val parentDepth = nodes[parentSourceIndex].depth
-        val visibleDescendants = mutableListOf<Int>()
-        var hiddenBySpoilerDepth: Int? = null
+    private fun recalculateState(
+        sourceNodes: List<RichTextNode>,
+        expandedSpoilers: Set<Int>
+    ) {
+        val contexts = ArrayList<RowContext>(sourceNodes.size)
 
-        for (sourceIndex in (parentSourceIndex + 1) until nodes.size) {
-            val node = nodes[sourceIndex]
-            if (node.depth <= parentDepth) break
+        // Stack of active parent containers. Each array index represents a depth.
+        val activeTypes = Array(MAX_DEPTH) { ContainerType.None }
+        val activeIds = IntArray(MAX_DEPTH) { -1 }
+        var nextContainerId = 1
 
-            val hiddenDepth = hiddenBySpoilerDepth
-            if (hiddenDepth != null) {
-                if (node.depth > hiddenDepth) continue
-                hiddenBySpoilerDepth = null
+        // Depth of the collapsed spoiler. Int.MAX_VALUE means no spoiler is collapsed.
+        var collapsedAtDepth = Int.MAX_VALUE
+
+        for (i in sourceNodes.indices) {
+            val node = sourceNodes[i]
+            val d = node.depth
+            require(d in 0 until MAX_DEPTH) {
+                "Node depth must be in [0, ${MAX_DEPTH - 1}], index=$i, depth=$d"
             }
 
-            visibleDescendants += sourceIndex
-            if (node is RichTextNode.SpoilerBlock && sourceIndex !in expandedSpoilerIndices) {
-                hiddenBySpoilerDepth = node.depth
+            // Check whether traversal has left the collapsed spoiler.
+            if (d <= collapsedAtDepth) {
+                collapsedAtDepth = Int.MAX_VALUE
+            } else {
+                // This node is still inside a collapsed spoiler, so skip it.
+                continue
             }
+
+            // Close containers at or deeper than the current node depth.
+            for (depth in d until MAX_DEPTH) {
+                activeTypes[depth] = ContainerType.None
+                activeIds[depth] = -1
+            }
+
+            if (node is RichTextNode.QuoteBlock && node.source == null) {
+                // This node will not be displayed, as it contains neither an author nor a link to the original comment;
+                // however, it must still indicate that a new container begins with the following node.
+                activeTypes[d] = ContainerType.Quote
+                activeIds[d] = nextContainerId++
+
+                continue
+            }
+
+            val ctx = RowContext(sourceIndex = i, node = node)
+
+            // Copy parent containers from depth 0 until d - 1.
+            for (parentDepth in 0 until d) {
+                ctx.levels[parentDepth] = activeTypes[parentDepth]
+                ctx.containerIds[parentDepth] = activeIds[parentDepth]
+            }
+
+            // Process the node at its own depth.
+            when (node) {
+                is RichTextNode.QuoteBlock -> {
+                    ctx.levels[d] = ContainerType.Quote
+                    ctx.containerIds[d] = nextContainerId++
+                    activeTypes[d] = ContainerType.Quote
+                    activeIds[d] = ctx.containerIds[d]
+                }
+
+                is RichTextNode.SpoilerBlock -> {
+                    if (i in expandedSpoilers) {
+                        // If the spoiler is expanded, open a new container for its children at depth d.
+                        activeTypes[d] = ContainerType.Spoiler
+                        activeIds[d] = nextContainerId++
+                    } else {
+                        // If the spoiler is collapsed, hide all following nodes with depth > d.
+                        collapsedAtDepth = d
+                    }
+                }
+
+                else -> {
+                    // A regular paragraph, including a spoiler title paragraph, does not open
+                    // a container at depth d; it remains inside parents from 0 until d.
+                }
+            }
+
+            contexts.add(ctx)
         }
 
-        return visibleDescendants
-    }
+        // Compute ContainerPart (Top / Middle / Bottom / Single) and spacing from neighbors.
+        val newVisibleIndices = ArrayList<Int>(contexts.size)
+        val newMasks = HashMap<Int, RichTextNodeMask>(contexts.size)
 
-    private fun rebuildVisibleStructure() {
-        val visibleSourceIndices = buildVisibleSourceIndices(
-            nodes = richText.nodes,
-            expandedSpoilerIndices = expandedSpoilers
-        )
-        mutableVisibleSourceIndices.clear()
-        mutableVisibleSourceIndices.addAll(visibleSourceIndices)
-        refreshVisibleMasks()
-    }
+        for (idx in contexts.indices) {
+            val prev = contexts.getOrNull(idx - 1)
+            val curr = contexts[idx]
+            val next = contexts.getOrNull(idx + 1)
 
-    private fun refreshVisibleMasks() {
-        val visibleSourceIndices = mutableVisibleSourceIndices.toList()
-        val packedMasks = computePackedMasks(
-            richText = richText,
-            visibleSourceIndices = visibleSourceIndices,
-            expandedSpoilerIndices = expandedSpoilerIndices
-        )
+            var mask = RichTextNodeMask(0)
 
-        val visibleSet = visibleSourceIndices.toSet()
-        mutableBlockMasksBySourceIndex.keys
-            .filterNot { it in visibleSet }
-            .forEach { mutableBlockMasksBySourceIndex.remove(it) }
+            for (d in 0 until MAX_DEPTH) {
+                val type = curr.levels[d]
+                if (type == ContainerType.None) continue
 
-        visibleSourceIndices.forEachIndexed { visibleIndex, sourceIndex ->
-            val packedMask = packedMasks[visibleIndex]
-            val newMask = RichTextBlockMask(packedMask)
-            val oldMask = mutableBlockMasksBySourceIndex[sourceIndex]
-            if (oldMask != newMask) {
-                mutableBlockMasksBySourceIndex[sourceIndex] = newMask
+                val id = curr.containerIds[d]
+                val sameAsPrev = prev != null && prev.containerIds[d] == id
+                val sameAsNext = next != null && next.containerIds[d] == id
+
+                val part = when {
+                    !sameAsPrev && !sameAsNext -> ContainerPart.Single
+                    !sameAsPrev && sameAsNext -> ContainerPart.Top
+                    sameAsPrev && sameAsNext -> ContainerPart.Middle
+                    else -> ContainerPart.Bottom // sameAsPrev && !sameAsNext
+                }
+
+                val level = ContainerLevel(0).copy(newType = type, newPart = part)
+                mask = mask.copyWithLevel(depth = d, newLevel = level)
+            }
+
+            // Compute outer paddings
+            val hasTopSpacing = prev != null && when {
+
+                // At the start of a block, no top spacing is added.
+                prev.node.depth < curr.node.depth -> {
+                    val prevSourceNode = sourceNodes.getOrNull(curr.sourceIndex - 1)
+                    prev.node !is RichTextNode.SpoilerBlock &&
+                            prevSourceNode != null &&
+                            prevSourceNode is RichTextNode.QuoteBlock &&
+                            prevSourceNode.source == null
+                }
+
+                // The previous node closes a block.
+                curr.node.depth < prev.node.depth -> true
+
+                // SpoilerBlock and QuoteBlock nodes always have top spacing.
+                curr.node.needSpacing -> true
+
+                // After an empty SpoilerBlock or QuoteBlock (curr.depth <= prev.depth).
+                prev.node.needSpacing -> curr.node.depth <= prev.node.depth
+
+                else -> false
+            }
+
+            mask = mask.copyWithSpacing(newHasTopSpacing = hasTopSpacing)
+
+            newVisibleIndices.add(curr.sourceIndex)
+            newMasks[curr.sourceIndex] = mask
+        }
+
+        // Apply changes atomically to Compose state.
+        _visibleSourceIndices.clear()
+        _visibleSourceIndices.addAll(newVisibleIndices)
+
+        // Update only changed masks to avoid unnecessary recompositions.
+        val iterator = mutableBlockMasksBySourceIndex.keys.iterator()
+        while (iterator.hasNext()) {
+            val key = iterator.next()
+            if (key !in newMasks) iterator.remove()
+        }
+        for ((key, value) in newMasks) {
+            if (mutableBlockMasksBySourceIndex[key] != value) {
+                mutableBlockMasksBySourceIndex[key] = value
             }
         }
     }
 
     companion object {
+        /**
+         * Creates a saveable state saver for [richText].
+         *
+         * Only expanded spoiler source indices are persisted.
+         */
         fun saver(richText: RichText): Saver<RichTextState, Any> = listSaver(
             save = { state -> state.expandedSpoilerIndices.toList() },
             restore = { restored -> RichTextState(richText = richText, initiallyExpandedSpoilers = restored.toSet()) }
         )
     }
+
+    // Temporary row data used while recalculating container masks.
+    private class RowContext(
+        val sourceIndex: Int,
+        val node: RichTextNode,
+        // Container types at each depth (0 until MAX_DEPTH).
+        val levels: Array<ContainerType> = Array(MAX_DEPTH) { ContainerType.None },
+        // Container IDs at each depth distinguish adjacent containers of the same type.
+        val containerIds: IntArray = IntArray(MAX_DEPTH) { -1 }
+    )
+
 }
 
+/**
+ * Creates and remembers a saveable [RichTextState].
+ *
+ * [initiallyExpandedSpoilers] is used only when no saved state is restored.
+ */
 @Composable
 fun rememberRichTextState(
     richText: RichText,
@@ -185,114 +310,5 @@ fun rememberRichTextState(
     )
 }
 
-private fun computePackedMasks(
-    richText: RichText,
-    visibleSourceIndices: List<Int>,
-    expandedSpoilerIndices: Set<Int>
-): IntArray {
-    richText.nodes.forEachIndexed { index, node ->
-        require(node.depth in 0 until RichTextBlockMask.MAX_DEPTH) {
-            "Node depth must be in [0, ${RichTextBlockMask.MAX_DEPTH - 1}], index=$index, depth=${node.depth}"
-        }
-    }
-    val packedMasks = IntArray(visibleSourceIndices.size)
-
-    visibleSourceIndices.forEachIndexed { visibleIndex, sourceIndex ->
-        when (val node = richText.nodes[sourceIndex]) {
-            is RichTextNode.QuoteBlock -> {
-                val endVisibleIndex = findBlockEndVisibleIndex(
-                    visibleSourceIndices = visibleSourceIndices,
-                    startVisibleIndex = visibleIndex,
-                    blockDepth = node.depth,
-                    nodes = richText.nodes
-                )
-                applyBlockInterval(
-                    packedMasks = packedMasks,
-                    fromVisibleIndex = visibleIndex,
-                    toVisibleIndex = endVisibleIndex,
-                    blockDepth = node.depth,
-                    blockType = RichTextBlockMask.BlockType.Quote
-                )
-            }
-
-            is RichTextNode.SpoilerBlock -> {
-                if (sourceIndex !in expandedSpoilerIndices) return@forEachIndexed
-                val endVisibleIndex = findBlockEndVisibleIndex(
-                    visibleSourceIndices = visibleSourceIndices,
-                    startVisibleIndex = visibleIndex,
-                    blockDepth = node.depth,
-                    nodes = richText.nodes,
-                )
-                if (visibleIndex <= endVisibleIndex) {
-                    applyBlockInterval(
-                        packedMasks = packedMasks,
-                        fromVisibleIndex = visibleIndex + 1,
-                        toVisibleIndex = endVisibleIndex,
-                        blockDepth = node.depth,
-                        blockType = RichTextBlockMask.BlockType.Spoiler
-                    )
-                }
-            }
-
-            else -> Unit
-        }
-    }
-    return packedMasks
-}
-
-private fun buildVisibleSourceIndices(
-    nodes: List<RichTextNode>,
-    expandedSpoilerIndices: Set<Int>
-): List<Int> {
-    val visibleSourceIndices = mutableListOf<Int>()
-    var hiddenBySpoilerDepth: Int? = null
-
-    nodes.forEachIndexed { sourceIndex, node ->
-        val hiddenDepth = hiddenBySpoilerDepth
-        if (hiddenDepth != null) {
-            if (node.depth > hiddenDepth) return@forEachIndexed
-            hiddenBySpoilerDepth = null
-        }
-
-        visibleSourceIndices += sourceIndex
-
-        if (node is RichTextNode.SpoilerBlock && sourceIndex !in expandedSpoilerIndices) {
-            hiddenBySpoilerDepth = node.depth
-        }
-    }
-
-    return visibleSourceIndices
-}
-
-private fun findBlockEndVisibleIndex(
-    visibleSourceIndices: List<Int>,
-    startVisibleIndex: Int,
-    blockDepth: Int,
-    nodes: List<RichTextNode>
-): Int {
-    var endVisibleIndex = startVisibleIndex
-    for (currentVisibleIndex in (startVisibleIndex + 1) until visibleSourceIndices.size) {
-        val currentNodeDepth = nodes[visibleSourceIndices[currentVisibleIndex]].depth
-        if (currentNodeDepth <= blockDepth) break
-        endVisibleIndex = currentVisibleIndex
-    }
-    return endVisibleIndex
-}
-
-private fun applyBlockInterval(
-    packedMasks: IntArray,
-    fromVisibleIndex: Int,
-    toVisibleIndex: Int,
-    blockDepth: Int,
-    blockType: RichTextBlockMask.BlockType
-) {
-    for (visibleIndex in fromVisibleIndex..toVisibleIndex) {
-        val updatedMask = RichTextBlockMask(packedMasks[visibleIndex]).withCell(
-            depth = blockDepth,
-            type = blockType,
-            isFirst = visibleIndex == fromVisibleIndex,
-            isLast = visibleIndex == toVisibleIndex
-        )
-        packedMasks[visibleIndex] = updatedMask.packed
-    }
-}
+private val RichTextNode.needSpacing
+    get() = this is RichTextNode.QuoteBlock || this is RichTextNode.SpoilerBlock || this is RichTextNode.Code
