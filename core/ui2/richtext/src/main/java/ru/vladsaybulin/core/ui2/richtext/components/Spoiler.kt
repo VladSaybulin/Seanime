@@ -34,6 +34,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
 import androidx.compose.ui.layout.MeasureScope
@@ -80,7 +81,9 @@ internal fun SpoilerBlockButtonItem(
         Icon(
             imageVector = SeanimeIcons.ArrowDropDown,
             contentDescription = null,
-            modifier = Modifier.rotate(arrowRotation.value)
+            modifier = Modifier.graphicsLayer {
+                rotationZ = arrowRotation.value
+            }
         )
 
         Spacer(modifier = Modifier.width(SpoilerButtonIconSpacing))
