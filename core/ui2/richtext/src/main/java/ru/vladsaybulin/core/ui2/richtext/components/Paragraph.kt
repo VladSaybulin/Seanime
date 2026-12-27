@@ -75,6 +75,7 @@ import ru.vladsaybulin.core.ui2.richtext.paragraph
 import ru.vladsaybulin.core.ui2.richtext.rememberRichTextCallback
 import ru.vladsaybulin.core.ui2.richtext.rememberRichTextTheme
 import ru.vladsaybulin.model.Entry
+import ru.vladsaybulin.model.richtext.RichTextAlign
 import ru.vladsaybulin.model.richtext.RichTextLink
 import ru.vladsaybulin.model.richtext.RichTextNode
 import ru.vladsaybulin.model.richtext.RichTextNode.Paragraph.Range
@@ -118,7 +119,11 @@ internal fun ParagraphItem(
         textAlign = node.align.asTextAlign(),
         style = theme.typography.body,
         modifier = modifier
-            .fillMaxWidth()
+            .let {
+                if (node.align != RichTextAlign.Start) {
+                    it.fillMaxWidth()
+                } else it
+            }
             .drawCodeHighlights(
                 highlightColor = theme.colors.codeHighlight,
                 ranges = codeRanges,
