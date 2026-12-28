@@ -19,7 +19,6 @@ package ru.vladsaybulin.core.ui2.richtext.components
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -63,7 +62,6 @@ import androidx.compose.ui.util.fastMap
 import androidx.compose.ui.util.fastMapIndexed
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
-import ru.vladsaybulin.core.designsystem.theme.SeanimeTheme
 import ru.vladsaybulin.core.ui2.richtext.RichTextCallback
 import ru.vladsaybulin.core.ui2.richtext.RichTextClickTarget.Character
 import ru.vladsaybulin.core.ui2.richtext.RichTextClickTarget.Comment
@@ -177,6 +175,14 @@ private fun RichTextNode.Paragraph.addStyles(
     }
 }
 
+private fun headerSpanStyle(level: Int) = when (level) {
+    1 -> SpanStyle(fontSize = 2.em, fontWeight = SemiBold)
+    2 -> SpanStyle(fontSize = 1.5.em, fontWeight = SemiBold)
+    3 -> SpanStyle(fontSize = 1.25.em, fontWeight = SemiBold)
+    4 -> SpanStyle(fontSize = 1.125.em, fontWeight = SemiBold)
+    else -> SpanStyle(fontSize = 1.em, fontWeight = Bold)
+}
+
 private fun RichTextNode.Paragraph.addLinks(
     builder: AnnotatedString.Builder,
     callback: RichTextCallback
@@ -246,14 +252,6 @@ private fun RichTextNode.Paragraph.addInlineSpoilers(
             )
         )
     }
-}
-
-private fun headerSpanStyle(level: Int) = when (level) {
-    1 -> SpanStyle(fontSize = 2.em, fontWeight = SemiBold)
-    2 -> SpanStyle(fontSize = 1.5.em, fontWeight = SemiBold)
-    3 -> SpanStyle(fontSize = 1.25.em, fontWeight = SemiBold)
-    4 -> SpanStyle(fontSize = 1.125.em, fontWeight = SemiBold)
-    else -> SpanStyle(fontSize = 1.em, fontWeight = Bold)
 }
 
 class TextLayoutHolder {
@@ -952,3 +950,5 @@ fun RichTextParagraphItemPreview_InlineSpoilerPreview() {
 private val HighlightCornerRadius = 4.dp
 private val OverlapVerticalPadding = 0.sp
 private val OverlapHorizontalPadding = 2.sp
+
+private val InlineTextContentSmileKey = "smile"

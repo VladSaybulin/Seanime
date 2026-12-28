@@ -41,7 +41,8 @@ fun LazyListScope.richTextItems(
 ) {
     items(
         items = state.visibleSourceIndices,
-        key = { sourceIndex -> sourceIndex }
+        key = { sourceIndex -> sourceIndex },
+        contentType = { sourceIndex -> contentType(state.richText.nodes[sourceIndex]) }
     ) { sourceIndex ->
         val node = state.richText.nodes[sourceIndex]
         val blockMask = state.blockMaskFor(sourceIndex)
@@ -172,3 +173,26 @@ private fun RichTextNodeContent(
     }
 }
 
+private fun contentType(node: RichTextNode): RichTextContentType {
+    return when (node) {
+        is RichTextNode.Paragraph -> RichTextContentType.Paragraph
+        is RichTextNode.Code -> RichTextContentType.CodeBlock
+        is RichTextNode.QuoteBlock -> RichTextContentType.QuoteBlock
+        is RichTextNode.SpoilerBlock -> RichTextContentType.SpoilerBlock
+        is RichTextNode.Poster -> RichTextContentType.Poster
+        is RichTextNode.MediaGroup -> RichTextContentType.MediaGroup
+        is RichTextNode.EntryCarousel -> RichTextContentType.EntryCarousel
+        is RichTextNode.HorizontalDivider -> RichTextContentType.HorizontalDivider
+    }
+}
+
+enum class RichTextContentType {
+    Paragraph,
+    CodeBlock,
+    QuoteBlock,
+    SpoilerBlock,
+    Poster,
+    MediaGroup,
+    EntryCarousel,
+    HorizontalDivider
+}
