@@ -223,6 +223,18 @@ class RichTextState(
             // Compute outer paddings
             val hasTopSpacing = prev != null && when {
 
+                // SpoilerBlock and QuoteBlock nodes always have top spacing.
+                curr.node.needSpacing -> true
+
+                // After an empty SpoilerBlock or QuoteBlock (curr.depth <= prev.depth).
+                prev.node.needSpacing -> curr.node.depth <= prev.node.depth
+
+                prev.node.depth == curr.node.depth -> {
+                    val prevContainerId = prev.containerIds.lastOrNull { it != -1 }
+                    val currentContainerId = curr.containerIds.lastOrNull { it != -1 }
+                    prevContainerId != currentContainerId
+                }
+
                 // At the start of a block, no top spacing is added.
                 prev.node.depth < curr.node.depth -> {
                     val prevSourceNode = sourceNodes.getOrNull(curr.sourceIndex - 1)
@@ -233,13 +245,8 @@ class RichTextState(
                 }
 
                 // The previous node closes a block.
-                curr.node.depth < prev.node.depth -> true
+                prev.node.depth > curr.node.depth -> true
 
-                // SpoilerBlock and QuoteBlock nodes always have top spacing.
-                curr.node.needSpacing -> true
-
-                // After an empty SpoilerBlock or QuoteBlock (curr.depth <= prev.depth).
-                prev.node.needSpacing -> curr.node.depth <= prev.node.depth
 
                 else -> false
             }

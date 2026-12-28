@@ -67,6 +67,27 @@ private val complex = buildList {
         )
     )
 
+    add(RichTextNode.QuoteBlock(depth = 0, source = null))
+    add(
+        paragraph(
+            depth = 1,
+            text = "Ты — смотрящий, всмотрись в меня хорошенько"
+        )
+    )
+
+    add(
+        RichTextNode.QuoteBlock(
+            depth = 0,
+            source = RichTextNode.QuoteBlock.Source(commentId = 123L, userId = 1, text = "Vlad", userAvatar = null)
+        )
+    )
+    add(
+        paragraph(
+            depth = 1,
+            text = "Оставим эти вопросы любителям искать скрытые смыслы и глубокий символизм. «Цветы зла» сопротивляются попытке интерпретировать их в стиле «А означает Б»"
+        )
+    )
+
     add(
         paragraph(
             depth = 0,
@@ -82,9 +103,9 @@ private val complex = buildList {
                     |«Не избави нас от лукавого» Жоэля Сериа (1971)
                     |«Бойцовский клуб» Дэвида Финчера (1999)""".trimMargin(),
             links = listOf(
-                Range(0, 40, item = RichTextLink.Url("")),
-                Range(42, 87, item = RichTextLink.Url("")),
-                Range(88, 127, item = RichTextLink.Url(""))
+                Range(0, 18, item = RichTextLink.Url("")),
+                Range(42, 68, item = RichTextLink.Url("")),
+                Range(88, 105, item = RichTextLink.Url(""))
             )
         )
     )
@@ -98,12 +119,12 @@ fun RichText_ComplexPreview() {
     SeanimeTheme {
         Surface(modifier = Modifier
             .fillMaxSize()
-            .height(2000.dp)) {
-            val state = rememberRichTextState(complex, initiallyExpandedSpoilers = setOf(4))
-
+            .height(2000.dp)
+        ) {
+            val state = rememberRichTextState(complex, initiallyExpandedSpoilers = setOf(8))
             val callbacks = rememberRichTextCallback(onClick = { })
-
             val theme = rememberRichTextTheme()
+
             LazyColumn {
                 richTextItems(
                     state = state,
