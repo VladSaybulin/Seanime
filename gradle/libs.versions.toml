@@ -25,6 +25,7 @@ googleOssPlugin = "0.12.0"
 googleServices = "4.4.1"
 hilt = "2.60.1"
 hiltLifecycleViewmodelCompose = "1.4.0"
+jsoup = "1.19.1"
 junit = "4.13.2"
 kotlin = "2.2.10"
 kotlinxCoroutines = "1.7.3"
@@ -83,6 +84,7 @@ google-firebase-crashlytics = { group = "com.google.firebase", name = "firebase-
 google-oss-licenses = { group = "com.google.android.gms", name = "play-services-oss-licenses", version.ref = "googleOss" }
 hilt-android = { group = "com.google.dagger", name = "hilt-android", version.ref = "hilt" } # Used in convention plugins
 hilt-compiler = { group = "com.google.dagger", name = "hilt-android-compiler", version.ref = "hilt" } # Used in convention plugins
+jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 # kotlin-stdlib = { group = "org.jetbrains.kotlin", name = "kotlin-stdlib-jdk8", version.ref = "kotlin" }
 kotlinx-collections-immutable = { group = "org.jetbrains.kotlinx", name = "kotlinx-collections-immutable", version.ref = "kotlinxImmutableCollections" }
 kotlinx-coroutines-test = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-test", version.ref = "kotlinxCoroutines" }
