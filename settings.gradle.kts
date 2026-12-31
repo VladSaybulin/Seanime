@@ -52,6 +52,7 @@ include(":core:navigation")
 include(":core:datastore-proto")
 include(":core:textprocessor")
 include(":core:ui2:strings")
+include(":core:ui2:richtext")
 include(":core:ui2:score")
 include(":core:ui2:entry")
 
